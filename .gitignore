@@ -1,0 +1,6 @@
+**/dataset/
+**/bags/**/*.db3
+**/bags/**/*.mcap
+*.npy
+!**/models/*goals*.npy
+__pycache__/
