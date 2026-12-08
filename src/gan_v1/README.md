@@ -1,0 +1,65 @@
+# gan_v1: Teacher, PPO-S baseline and zero-shot GAN + Policy KL students (3 seeds)
+
+This is the rerun of the whole pipeline on the new `teacher_safe` environment from phygra. It runs on ROS domain **2** and Gazebo port **2**, so it never touches the other project, which uses 1.
+
+## Files
+| file | what it does |
+|---|---|
+| `zmain.py` | **The only file you edit to choose what runs.** It has on/off switches and skips anything already finished. It stops and lists what to delete if a result is older than what it was built from |
+| `config.py` | every number: seeds, steps, goal sets, hyperparameters, paths |
+| `pretrain_contrastive.py` | teacher step 1: temporal InfoNCE on clean observations (20k random steps collected once, then 2,000 updates) |
+| `train_ppo.py` | teacher / teacher_nocl (ablation) / PPO-S baseline (profile 0) / optional oracle. All use the same network and PPO settings. It keeps only `best.zip`, and a rolling `last.zip` lets a run resume after a hang |
+| `collect_dataset.py` | the two **unpaired** streams: `clean_s<seed>` (teacher s, clean frames) and `target_p<k>` (separate episodes, saved **corrupted only**, like a bag) |
+| `train_student.py` | student = copy of the teacher encoder; the teacher heads stay frozen. Modes: `gan_kl` (proposed), `gan` (KL off), `kl` (GAN off). The checkpoint is chosen with **no target-domain rollout or label** |
+| `diag_selection.py` | optional sim check that the label-free score ranks checkpoints like real success (it never chooses anything) |
+| `fair_eval.py` | every model on every profile with the same test goals, reset seeds and per-episode corruption. Writes per-episode CSVs and statistics |
+| `stats.py` | Wilson CI, exact McNemar, goal-level paired bootstrap, Holm |
+| `env_*.py`, `nets_student.py` | copied unchanged from phygra `src/teacher_safe` (v_max 0.8, w_max 9.3, turning scaled by the wheel limit) |
+| `corruption_profiles.py` | profiles 0–3, unchanged from `src/depth` |
+| `gz.sh` | one Gazebo on domain/port 2. It only kills Gazebo processes started on port 2 |
+
+## Run
+```bash
+cd src/gan_v1
+./gz.sh                # terminal 1: Gazebo on ROS_DOMAIN_ID=2, port 2
+python3 zmain.py       # terminal 2: everything switched on in zmain.py
+```
+Order: teachers (contrastive, then PPO) → PPO-S baseline → datasets → students → fair_eval. The target streams are driven by all three teachers in turn, so they wait for all teacher seeds.
+Quick smoke test: `N_TEST=10 python3 zmain.py`, with `PPO_STEPS`, `N_CLEAN` and `N_TARGET` lowered in `config.py`, using a throwaway `runs/` folder.
+
+## Outputs (`runs/`, git-ignored)
+```
+runs/goals/{val,diag,test}_goals_N.npy      fixed goal sets, separate seeds
+runs/teacher/teacher_s<s>/                  contrastive_encoder.pt, best.zip, val_history.csv, DONE
+runs/baseline/baseline_p0_s<s>/             best.zip, val_history.csv, DONE
+runs/data/clean_s<s>/, target_p<k>/         chunk_*.npz (float16), meta.json, DONE
+runs/students/<mode>_p<k>_s<s>/             best.pt (selected), last.pt, history.csv, DONE
+runs/eval/cells/<method>__s<seed>__<profile>.csv   one row per episode
+runs/eval/summary.csv, comparisons.csv, episodes.csv, fair_eval.png
+```
+
+## Redoing something: delete it first
+Nothing is overwritten silently. A finished folder (one with `DONE`) is always skipped.
+- Teacher s: `rm -r runs/teacher/teacher_s<s>`. Then also delete `runs/data/clean_s<s>`, **all** `runs/data/target_p*` (all teachers drive them), the students built on them and their eval cells. `zmain` lists them for you.
+- One student: `rm -r runs/students/gan_kl_p1_s0 runs/eval/cells/gan_kl_p1__s0__*`
+- Only the statistics or figure: `python3 fair_eval.py --aggregate-only`
+
+## Protocol choices (why)
+- **Goal sets.** Validation (40 goals, seed 1001) is used to choose teacher and PPO-S checkpoints, each in its own training domain. Diag (40, seed 3003) is the optional sim check. Test (100, seed 2002) is used **only** by fair_eval. The old code chose the teacher and baseline on `fair_eval_goals_50.npy`, the same file the zero-shot script reported as TEST.
+- **Student checkpoint, label-free.** Each epoch is scored on held-out episodes (`ep % 7 == 0`) of both streams: `MMD²(z_S(target), z_T(clean)) / MMD²(epoch 0) + KL_val / 0.1`. Epoch 0 is the unadapted teacher and is a candidate. The same rule works on real bags with no field rollout. `last.pt` is kept for a "no selection" comparison (`EVAL_STUDENT_LAST` in config).
+- **Unpaired by construction.** The target frames come from other episodes than the clean ones and exist only in corrupted form. The robot is driven on clean observations, the way a person drives while a bag records, so target episodes are not cut short by a corrupted policy.
+- **Same network** (256-256-128 heads) for teacher, PPO-S and oracle. The old baseline used SB3's 64×64 default.
+- Teacher env interaction is 20k contrastive steps plus 200k PPO steps; PPO-S gets 200k. Report this.
+
+## Hyperparameters changed from `src/depth` (starting points, not tuned)
+| | old | new | why |
+|---|---|---|---|
+| discriminator | 1 hidden layer, lr 1e-5 | 2 layers + spectral norm, lr 2e-4, betas (0.5, 0.999), real label 0.9 | a 10× slower discriminator gives the student almost no adversarial signal |
+| adversarial weight | 0.1 | 1.0, linear warm-up over 10 epochs | KL (1.0) dominated. KL is on clean frames, so it only limits drift |
+| InfoNCE weight | 0.01 | 0.1 (`USE_NCE` toggle) | 0.01 was effectively off |
+| batch / epochs | 2048 / 100 (≈25 updates per epoch) | 256 / 60 | more GAN updates |
+| checkpoints | every 10 epochs, picked by target-profile rollouts | best by label-free score + last | zero-shot must not depend on target labels |
+| PPO-S heads | 64×64 | 256-256-128 | fair architecture |
+| teacher contrastive | 400 updates, 51k random steps | 2,000 updates on 20k steps | less sim time, more updates |
+
+If you tune anything, tune it with the label-free score or the validation goals, never with `runs/eval`.

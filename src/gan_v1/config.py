@@ -1,0 +1,85 @@
+"""gan_v1: every setting in one place. Imported first by every script.
+
+Change values here (or the switches in zmain.py), never inside the stage scripts.
+"""
+import os
+
+# --- ROS / Gazebo isolation: domain 2 and port 2, so the other project (1) is never touched -----
+os.environ["ROS_DOMAIN_ID"] = "2"
+os.environ["GAZEBO_MASTER_URI"] = "http://127.0.0.1:2"
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+RUNS = os.path.join(HERE, "runs")                      # everything produced goes here (git-ignored)
+
+SEEDS = [0, 1, 2]
+PROFILES_STUDENT = [1, 2, 3]                           # one student per profile
+BASELINE_PROFILE = 0                                   # PPO-S is trained on corrupted profile 0
+EVAL_PROFILES = [0, 1, 2, 3]                           # fair_eval test profiles
+EVAL_CLEAN = False                                     # also test every model on clean observations
+EVAL_STUDENT_LAST = False                              # also test the students' LAST epoch (no selection)
+EVAL_STUDENT_CROSS = False                             # also test each student on the other profiles
+
+# --- Network, shared by teacher, PPO-S baseline and oracle (fair: identical architecture) ------
+Z_DIM, FEAT_DIM = 64, 32
+NET_ARCH = dict(pi=[256, 256, 128], vf=[256, 256, 128])
+
+# --- PPO (teacher, baseline, oracle) --------------------------------------------------------------
+PPO_STEPS = 200_000
+PPO_HEAD_LR = 3e-4                                     # SB3 default
+PPO_ENC_LR_PRETRAINED = 3e-5                           # gentle fine-tuning of a contrastive encoder
+PPO_ENC_LR_SCRATCH = 3e-4                              # encoder from scratch: normal PPO learning rate
+PPO_KW = dict(n_steps=2048, batch_size=64, n_epochs=10, gamma=0.99, gae_lambda=0.95, clip_range=0.2)
+VAL_EVERY_ROLLOUTS = 5                                 # validate every 5 x 2048 = ~10k steps
+VAL_START_STEPS = 20_000                               # no validation before this
+
+# --- Teacher contrastive pre-training (temporal InfoNCE on clean observations) -------------------
+CL_ENV_STEPS = 20_000                                  # random-action transitions collected once
+CL_UPDATES = 2_000                                     # Adam steps over that buffer
+CL_BATCH, CL_LR, CL_TAU = 256, 3e-4, 0.1
+
+# --- Goal sets: separate seeds, never shared between roles ---------------------------------------
+N_VAL, VAL_GOAL_SEED, VAL_RESET_SEED = 40, 1001, 30_000      # teacher / baseline checkpoint choice
+N_DIAG, DIAG_GOAL_SEED, DIAG_RESET_SEED = 40, 3003, 50_000   # optional sim check of the student score
+N_TEST = int(os.getenv("N_TEST", "100"))
+TEST_GOAL_SEED, TEST_RESET_SEED = 2002, 40_000               # fair_eval only
+
+# --- Unpaired datasets ---------------------------------------------------------------------------
+# clean stream  : teacher s drives on clean observations; clean frames stored (sim side).
+# target stream : a separate set of episodes per profile, driven by the teachers in turn on clean
+#                 observations (like a person driving for a bag), recorded ONLY after corruption.
+N_CLEAN = 40_000                                       # frames per clean stream (one per teacher seed)
+N_TARGET = 40_000                                      # frames per target stream (one per profile)
+CHUNK = 5_000
+CLEAN_RESET_BASE, TARGET_RESET_BASE = 1_000_000, 2_000_000   # reset seeds far from val/diag/test
+HELDOUT_MOD = 7                                        # episode_id % 7 == 0 -> held out (~14%)
+
+# --- Student (GAN + Policy KL) -------------------------------------------------------------------
+STUDENT_MODES = ("gan_kl", "gan", "kl")                # gan_kl = proposed; others = ablations
+FREEZE_FUSE = True                                     # keep the teacher fusion layer (anchors z)
+S_EPOCHS = 60
+S_BATCH = 256
+S_LR = 1e-4
+D_LR = 2e-4                                            # discriminator a bit faster (TTUR)
+D_HIDDEN = 128
+D_REAL_LABEL = 0.9                                     # one-sided label smoothing
+W_ADV = 1.0
+ADV_WARMUP_EPOCHS = 10                                 # adversarial weight ramps 0 -> W_ADV
+W_KL = 1.0
+W_NCE = 0.1                                            # temporal InfoNCE on consecutive target frames
+NCE_TAU = 0.1
+USE_NCE = True
+# Label-free checkpoint score on the held-out split (lower is better):
+#   score = MMD2(z_student(target), z_teacher(clean)) / MMD2 at epoch 0  +  KL_val / SEL_KL_TOL
+SEL_KL_TOL = 0.1                                       # nats; 0.1 nats of drift costs as much as no alignment
+SEL_N = 2_000                                          # held-out frames per side used for the score
+DIAG_EVERY = 5                                         # snapshot interval when the sim check is on
+
+DEVICE_PPO = os.getenv("GAN_DEVICE_PPO", "cpu")
+DEVICE_STUDENT = os.getenv("GAN_DEVICE_STUDENT", "auto")   # auto = cuda if available
+
+
+def run_dir(*parts):
+    p = os.path.join(RUNS, *parts)
+    os.makedirs(p, exist_ok=True)
+    return p
+
