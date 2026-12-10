@@ -44,6 +44,12 @@ Nothing is overwritten silently. A finished folder (one with `DONE`) is always s
 - One student: `rm -r runs/students/gan_kl_p1_s0 runs/eval/cells/gan_kl_p1__s0__*`
 - Only the statistics or figure: `python3 fair_eval.py --aggregate-only`
 
+## Testing in another world
+Start Gazebo with the other world, then `MAP=map2 python3 fair_eval.py`. It uses only the trained models (no retraining), keeps its own
+test goal file (`runs/goals/test_goals_100_map2.npy`, same seed 2002) and writes to `runs/eval_map2/`, so map1 results are untouched.
+Goals are checked against the `env*` obstacle models and terrain meshes of ALL worlds in `ugv_gazebo/models` (not only the loaded one),
+so they avoid every world's obstacles; with the same model set the map2 goal positions can therefore match map1's.
+
 ## Protocol choices (why)
 - **Goal sets.** Validation (40 goals, seed 1001) is used to choose teacher and PPO-S checkpoints, each in its own training domain. Diag (40, seed 3003) is the optional sim check. Test (100, seed 2002) is used **only** by fair_eval. The old code chose the teacher and baseline on `fair_eval_goals_50.npy`, the same file the zero-shot script reported as TEST.
 - **Student checkpoint, label-free.** Each epoch is scored on held-out episodes (`ep % 7 == 0`) of both streams: `MMD²(z_S(target), z_T(clean)) / MMD²(epoch 0) + KL_val / 0.1`. Epoch 0 is the unadapted teacher and is a candidate. The same rule works on real bags with no field rollout. `last.pt` is kept for a "no selection" comparison (`EVAL_STUDENT_LAST` in config).

@@ -3,6 +3,7 @@
 
     python3 fair_eval.py            # run missing cells, then aggregate
     python3 fair_eval.py --aggregate-only
+    MAP=map2 python3 fair_eval.py   # Gazebo running world map2: new test goals, results in runs/eval_map2/
 
 On each profile p (config.EVAL_PROFILES):
   teacher        PPO teacher trained on CLEAN observations, deployed as is (no adaptation)
@@ -35,7 +36,7 @@ import config as C
 from common import read_json, run_path, teacher_zip
 from stats import holm, mcnemar_exact, paired_bootstrap, wilson
 
-EVAL = os.path.join(C.RUNS, "eval")
+EVAL = os.path.join(C.RUNS, "eval" if C.MAP == "map1" else f"eval_{C.MAP}")
 CELLS = os.path.join(EVAL, "cells")
 METRICS = ("success", "collision", "tilt", "timeout", "steps", "path_len", "final_dist")
 

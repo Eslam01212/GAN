@@ -42,6 +42,9 @@ N_VAL, VAL_GOAL_SEED, VAL_RESET_SEED = 40, 1001, 30_000      # teacher / baselin
 N_DIAG, DIAG_GOAL_SEED, DIAG_RESET_SEED = 40, 3003, 50_000   # optional sim check of the student score
 N_TEST = int(os.getenv("N_TEST", "100"))
 TEST_GOAL_SEED, TEST_RESET_SEED = 2002, 40_000               # fair_eval only
+# World used by fair_eval. Gazebo must be started with that world. map1 = training world.
+# Another map gets its own test goals (runs/goals/test_goals_N_<MAP>.npy) and results (runs/eval_<MAP>/).
+MAP = os.getenv("MAP", "map1")
 
 # --- Unpaired datasets ---------------------------------------------------------------------------
 # clean stream  : teacher s drives on clean observations; clean frames stored (sim side).
