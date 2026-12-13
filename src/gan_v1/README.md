@@ -73,3 +73,21 @@ so they avoid every world's obstacles; with the same model set the map2 goal pos
 | teacher contrastive | 400 updates, 51k random steps | 2,000 updates on 20k steps | less sim time, more updates |
 
 If you tune anything, tune it with the label-free score or the validation goals, never with `runs/eval`.
+
+## Recording real bags (`real/record_bags.py`)
+Run it on the robot (its own ROS_DOMAIN_ID, not 2), with ROS 2 sourced:
+```bash
+python3 real/record_bags.py --check --imu-filter     # only check topics (rates, 16UC1 depth, IMU orientation)
+python3 real/record_bags.py day --imu-filter         # ENTER = start a segment, ENTER = stop, Ctrl+C = quit
+python3 real/record_bags.py night --imu-filter
+```
+Each segment is its own bag (`bags/day/seg_000`, ...) and counts as one episode; `bags/<condition>/log.csv`
+keeps the durations and the total is shown before each segment. Segments stop by themselves after 180 s.
+`--imu-filter` starts `imu_filter_madgwick` (no magnetometer), so `/imu/data` has the roll / pitch the student
+needs. Recorded topics: `/oak/stereo/image_raw /scan /odom /imu/data /imu/data_raw`. Depth costs ~20 MB/s,
+so 60 min is ~70 GB; the script checks free disk before each segment.
+
+How to drive: short trips to a target (5-30 s each), forward only at 0.3-0.7 m/s (the policy cannot reverse;
+turning on the spot is fine), pass obstacles at 0.5-1.5 m without touching, cover slopes and rough ground,
+turn left and right about equally, vary routes, no stops longer than ~2 s, people out of view.
+Aim for 30-60 min in total, half day and half night.
