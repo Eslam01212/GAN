@@ -3,6 +3,7 @@
 
     python3 fair_eval.py            # run missing cells, then aggregate
     python3 fair_eval.py --aggregate-only
+    MAP=map2 python3 fair_eval.py   # Gazebo running world map2: new test goals, results in runs/eval_map2/
 
 On each profile p (config.EVAL_PROFILES):
   teacher        PPO teacher trained on CLEAN observations, deployed as is (no adaptation)
@@ -35,7 +36,7 @@ import config as C
 from common import read_json, run_path, teacher_zip
 from stats import holm, mcnemar_exact, paired_bootstrap, wilson
 
-EVAL = os.path.join(C.RUNS, "eval")
+EVAL = os.path.join(C.RUNS, "eval" if C.MAP == "map1" else f"eval_{C.MAP}")
 CELLS = os.path.join(EVAL, "cells")
 METRICS = ("success", "collision", "tilt", "timeout", "steps", "path_len", "final_dist")
 
@@ -181,15 +182,15 @@ def comparisons(rows):
         for m in here:
             if not any(m.startswith(f"{mode}_p") for mode in C.STUDENT_MODES):
                 continue
-            primary = int(m == f"gan_kl_{prof}")
+            primary = int(m == f"{C.PROPOSED_MODE}_{prof}")
             for ref in (base, "teacher", f"oracle_{prof}"):
                 if ref in here:
                     pairs.append((m, ref, primary if ref == base else 0))
             if m.endswith("_last") and m[:-5] in here:
                 pairs.append((m[:-5], m, 0))
-        for ab in (("gan_kl", "gan"), ("gan_kl", "kl")):
-            a, b = f"{ab[0]}_{prof}", f"{ab[1]}_{prof}"
-            if a in here and b in here:
+        for other in C.STUDENT_MODES:                          # proposed vs each ablation
+            a, b = f"{C.PROPOSED_MODE}_{prof}", f"{other}_{prof}"
+            if other != C.PROPOSED_MODE and a in here and b in here:
                 pairs.append((a, b, 0))
         for a, b, primary in pairs:
             c = compare(rows, a, b, prof)
@@ -211,10 +212,14 @@ def plot(summary):
     import matplotlib.pyplot as plt
     profs = [plabel(p) for p in C.EVAL_PROFILES] + (["clean"] if C.EVAL_CLEAN else [])
     base = f"ppo_s_p{C.BASELINE_PROFILE}"
-    order = ["teacher", "teacher_nocl", base, "oracle", "kl", "gan", "gan_kl"]
+    order = ["teacher", "teacher_nocl", base, "oracle"] + \
+        [m for m in reversed(C.STUDENT_MODES) if m != C.PROPOSED_MODE] + [C.PROPOSED_MODE]
+    part = {"gan": "GAN", "cgan": "cond. GAN", "kl": "KL", "mt": "mean teacher"}
     labels = {"teacher": "Teacher (clean, no adaptation)", "teacher_nocl": "Teacher w/o contrastive",
-              base: f"PPO-S (trained p{C.BASELINE_PROFILE})", "oracle": "PPO-S (trained on test profile)",
-              "kl": "Student KL only", "gan": "Student GAN only", "gan_kl": "Student GAN + KL (ours)"}
+              base: f"PPO-S (trained p{C.BASELINE_PROFILE})", "oracle": "PPO-S (trained on test profile)"}
+    for m in C.STUDENT_MODES:
+        labels[m] = "Student " + " + ".join(part[x] for x in m.split("_")) + \
+            (" (ours)" if m == C.PROPOSED_MODE else "")
 
     def find(group, prof):
         name = group if group in ("teacher", "teacher_nocl", base) else f"{group}_{prof}"

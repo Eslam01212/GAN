@@ -39,7 +39,8 @@ def goals(env, role):
     every run. The env RNG state is restored, so creating a set changes nothing else."""
     n, seed = {"val": (C.N_VAL, C.VAL_GOAL_SEED), "diag": (C.N_DIAG, C.DIAG_GOAL_SEED),
                "test": (C.N_TEST, C.TEST_GOAL_SEED)}[role]
-    path = os.path.join(C.run_dir("goals"), f"{role}_goals_{n}.npy")
+    tag = f"_{C.MAP}" if role == "test" and C.MAP != "map1" else ""   # new world -> new test goals
+    path = os.path.join(C.run_dir("goals"), f"{role}_goals_{n}{tag}.npy")
     if not os.path.exists(path):
         core = env.unwrapped.core
         state = core.rng.get_state()

@@ -10,11 +10,11 @@ This is the rerun of the whole pipeline on the new `teacher_safe` environment fr
 | `pretrain_contrastive.py` | teacher step 1: temporal InfoNCE on clean observations (20k random steps collected once, then 2,000 updates) |
 | `train_ppo.py` | teacher / teacher_nocl (ablation) / PPO-S baseline (profile 0) / optional oracle. All use the same network and PPO settings. It keeps only `best.zip`, and a rolling `last.zip` lets a run resume after a hang |
 | `collect_dataset.py` | the two **unpaired** streams: `clean_s<seed>` (teacher s, clean frames) and `target_p<k>` (separate episodes, saved **corrupted only**, like a bag) |
-| `train_student.py` | student = copy of the teacher encoder; the teacher heads stay frozen. Modes: `gan_kl` (proposed), `gan` (KL off), `kl` (GAN off). The checkpoint is chosen with **no target-domain rollout or label** |
+| `train_student.py` | student = copy of the teacher encoder; the teacher heads stay frozen. Modes are combinations of `gan` / `cgan` (goal-conditioned GAN), `kl`, `mt` (mean teacher): `cgan_kl_mt` (proposed), `gan_kl` (first gan_v1 loss), `cgan_kl`, `kl_mt`, `gan`, `kl`. The checkpoint is chosen with **no target-domain rollout or label** |
 | `diag_selection.py` | optional sim check that the label-free score ranks checkpoints like real success (it never chooses anything) |
 | `fair_eval.py` | every model on every profile with the same test goals, reset seeds and per-episode corruption. Writes per-episode CSVs and statistics |
 | `stats.py` | Wilson CI, exact McNemar, goal-level paired bootstrap, Holm |
-| `env_*.py`, `nets_student.py` | copied unchanged from phygra `src/teacher_safe` (v_max 0.8, w_max 9.3, turning scaled by the wheel limit) |
+| `env_*.py`, `nets_student.py` | from phygra `src/teacher_safe` (v_max 0.8, w_max 9.3, turning scaled by the wheel limit). One change: prop has 6 values `[d, ψ, roll, pitch, v, ω]` (roll/pitch from `/imu`, scaled by the 30° tilt limit). Goal distance and heading stay clean; the profiles corrupt roll, pitch, v and ω |
 | `corruption_profiles.py` | profiles 0–3, unchanged from `src/depth` |
 | `gz.sh` | one Gazebo on domain/port 2. It only kills Gazebo processes started on port 2 |
 
@@ -44,9 +44,16 @@ Nothing is overwritten silently. A finished folder (one with `DONE`) is always s
 - One student: `rm -r runs/students/gan_kl_p1_s0 runs/eval/cells/gan_kl_p1__s0__*`
 - Only the statistics or figure: `python3 fair_eval.py --aggregate-only`
 
+## Testing in another world
+Start Gazebo with the other world, then `MAP=map2 python3 fair_eval.py`. It uses only the trained models (no retraining), keeps its own
+test goal file (`runs/goals/test_goals_100_map2.npy`, same seed 2002) and writes to `runs/eval_map2/`, so map1 results are untouched.
+Goals are checked against the `env*` obstacle models and terrain meshes of ALL worlds in `ugv_gazebo/models` (not only the loaded one),
+so they avoid every world's obstacles; with the same model set the map2 goal positions can therefore match map1's.
+
 ## Protocol choices (why)
 - **Goal sets.** Validation (40 goals, seed 1001) is used to choose teacher and PPO-S checkpoints, each in its own training domain. Diag (40, seed 3003) is the optional sim check. Test (100, seed 2002) is used **only** by fair_eval. The old code chose the teacher and baseline on `fair_eval_goals_50.npy`, the same file the zero-shot script reported as TEST.
-- **Student checkpoint, label-free.** Each epoch is scored on held-out episodes (`ep % 7 == 0`) of both streams: `MMD²(z_S(target), z_T(clean)) / MMD²(epoch 0) + KL_val / 0.1`. Epoch 0 is the unadapted teacher and is a candidate. The same rule works on real bags with no field rollout. `last.pt` is kept for a "no selection" comparison (`EVAL_STUDENT_LAST` in config).
+- **Student checkpoint, label-free.** Each epoch is scored on held-out episodes (`ep % 7 == 0`) of both streams: `MMD²(z_S(target), z_T(clean)) / max(MMD²(epoch 0), noise floor) + KL_val / 0.1`. The noise floor is the MMD² between two random halves of the held-out clean latents, so a gap smaller than sampling noise is not over-weighted. Candidates are epochs ≥ 10 (end of the GAN warm-up). Epoch 0, the unadapted teacher, is not a candidate: the teacher is its own row in fair_eval, so whether adaptation helps is shown on the test set. The same rule works on real bags with no field rollout. `last.pt` is kept for a "no selection" comparison (`EVAL_STUDENT_LAST` in config).
+- **Why the student changed (first run).** In the first run all p2 students picked epoch 0 (identical to the teacher), and where the student did adapt (p1, p3) the gain over the teacher was not significant. The temporal InfoNCE moved latents away from the teacher (p2: gap ×4–6 at epoch 1, when the GAN weight was still 0.1), KL only acts on clean frames, and the GAN only matches the overall distribution. Now: InfoNCE off, the discriminator also sees the clean goal features, and a mean teacher gives a per-frame signal on target frames.
 - **Unpaired by construction.** The target frames come from other episodes than the clean ones and exist only in corrupted form. The robot is driven on clean observations, the way a person drives while a bag records, so target episodes are not cut short by a corrupted policy.
 - **Same network** (256-256-128 heads) for teacher, PPO-S and oracle. The old baseline used SB3's 64×64 default.
 - Teacher env interaction is 20k contrastive steps plus 200k PPO steps; PPO-S gets 200k. Report this.
@@ -56,7 +63,9 @@ Nothing is overwritten silently. A finished folder (one with `DONE`) is always s
 |---|---|---|---|
 | discriminator | 1 hidden layer, lr 1e-5 | 2 layers + spectral norm, lr 2e-4, betas (0.5, 0.999), real label 0.9 | a 10× slower discriminator gives the student almost no adversarial signal |
 | adversarial weight | 0.1 | 1.0, linear warm-up over 10 epochs | KL (1.0) dominated. KL is on clean frames, so it only limits drift |
-| InfoNCE weight | 0.01 | 0.1 (`USE_NCE` toggle) | 0.01 was effectively off |
+| InfoNCE weight | 0.01 | off (`USE_NCE`, weight 0.1 if on) | it moved the student away from the teacher in the first run |
+| mean teacher | none | weight 1.0, EMA 0.99, extra noise 0.05 + 10% dropout | per-frame signal on target frames |
+| discriminator input | z | z + clean goal (d, ψ) (`cgan`) | compare latents in similar situations |
 | batch / epochs | 2048 / 100 (≈25 updates per epoch) | 256 / 60 | more GAN updates |
 | checkpoints | every 10 epochs, picked by target-profile rollouts | best by label-free score + last | zero-shot must not depend on target labels |
 | PPO-S heads | 64×64 | 256-256-128 | fair architecture |

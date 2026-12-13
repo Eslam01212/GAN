@@ -15,7 +15,7 @@ SEEDS = [0, 1, 2]
 PROFILES_STUDENT = [1, 2, 3]                           # one student per profile
 BASELINE_PROFILE = 0                                   # PPO-S is trained on corrupted profile 0
 EVAL_PROFILES = [0, 1, 2, 3]                           # fair_eval test profiles
-EVAL_CLEAN = False                                     # also test every model on clean observations
+EVAL_CLEAN = True                                      # also test every model on clean observations
 EVAL_STUDENT_LAST = False                              # also test the students' LAST epoch (no selection)
 EVAL_STUDENT_CROSS = False                             # also test each student on the other profiles
 
@@ -42,6 +42,9 @@ N_VAL, VAL_GOAL_SEED, VAL_RESET_SEED = 40, 1001, 30_000      # teacher / baselin
 N_DIAG, DIAG_GOAL_SEED, DIAG_RESET_SEED = 40, 3003, 50_000   # optional sim check of the student score
 N_TEST = int(os.getenv("N_TEST", "100"))
 TEST_GOAL_SEED, TEST_RESET_SEED = 2002, 40_000               # fair_eval only
+# World used by fair_eval. Gazebo must be started with that world. map1 = training world.
+# Another map gets its own test goals (runs/goals/test_goals_N_<MAP>.npy) and results (runs/eval_<MAP>/).
+MAP = os.getenv("MAP", "map1")
 
 # --- Unpaired datasets ---------------------------------------------------------------------------
 # clean stream  : teacher s drives on clean observations; clean frames stored (sim side).
@@ -54,7 +57,11 @@ CLEAN_RESET_BASE, TARGET_RESET_BASE = 1_000_000, 2_000_000   # reset seeds far f
 HELDOUT_MOD = 7                                        # episode_id % 7 == 0 -> held out (~14%)
 
 # --- Student (GAN + Policy KL) -------------------------------------------------------------------
-STUDENT_MODES = ("gan_kl", "gan", "kl")                # gan_kl = proposed; others = ablations
+# A mode is a combination of parts, joined by "_":
+#   gan  = adversarial latent alignment          cgan = same, discriminator also sees the clean goal (d, psi)
+#   kl   = policy KL on clean frames (anti-drift) mt   = mean-teacher consistency on target frames
+PROPOSED_MODE = "cgan_kl_mt"
+STUDENT_MODES = ("cgan_kl_mt", "cgan_kl", "kl_mt", "gan_kl", "gan", "kl")   # gan_kl = first gan_v1 run
 FREEZE_FUSE = True                                     # keep the teacher fusion layer (anchors z)
 S_EPOCHS = 60
 S_BATCH = 256
@@ -65,13 +72,25 @@ D_REAL_LABEL = 0.9                                     # one-sided label smoothi
 W_ADV = 1.0
 ADV_WARMUP_EPOCHS = 10                                 # adversarial weight ramps 0 -> W_ADV
 W_KL = 1.0
-W_NCE = 0.1                                            # temporal InfoNCE on consecutive target frames
+# Mean teacher: an EMA copy of the student labels each TARGET frame (its action distribution); the
+# student must give the same distribution when that frame gets an extra generic disturbance. This is
+# the only per-frame signal on target data and needs no clean copy, so it works on real bags too.
+W_MT = 1.0
+MT_EMA = 0.99                                          # EMA decay per update
+MT_NOISE, MT_DROP = 0.05, 0.10                         # generic disturbance: Gaussian std, beam/pixel dropout
+USE_NCE = False                                        # temporal InfoNCE moved the student AWAY from the
+W_NCE = 0.1                                            # teacher in the first run (p2: gap x4-6 at epoch 1)
 NCE_TAU = 0.1
-USE_NCE = True
 # Label-free checkpoint score on the held-out split (lower is better):
-#   score = MMD2(z_student(target), z_teacher(clean)) / MMD2 at epoch 0  +  KL_val / SEL_KL_TOL
+#   score = MMD2(z_S(target), z_T(clean)) / max(MMD2 at epoch 0, noise floor)  +  KL_val / SEL_KL_TOL
+# noise floor = MMD2 between two random halves of the held-out CLEAN latents (mean + 2 SD over 5 splits):
+# a gap below it cannot be told apart from sampling noise.
 SEL_KL_TOL = 0.1                                       # nats; 0.1 nats of drift costs as much as no alignment
 SEL_N = 2_000                                          # held-out frames per side used for the score
+# Candidates start after the adversarial warm-up. Epoch 0 (= the unadapted teacher) is NOT a candidate:
+# the teacher is its own row in fair_eval, so whether adaptation helps is decided on the test set, in the
+# open. Set 0 to allow epoch 0 again (first gan_v1 run).
+SEL_MIN_EPOCH = 10
 DIAG_EVERY = 5                                         # snapshot interval when the sim check is on
 
 DEVICE_PPO = os.getenv("GAN_DEVICE_PPO", "cpu")

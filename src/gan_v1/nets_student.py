@@ -15,7 +15,7 @@ class SmallMLPFusion(nn.Module):
 
 
 class StudentFusion(nn.Module):
-    def __init__(self, z_dim=64, feat_dim=32, lidar_size=180, prop_size=4):
+    def __init__(self, z_dim=64, feat_dim=32, lidar_size=180, prop_size=6):
         super().__init__()
         self.depth_cnn = nn.Sequential(
             nn.Conv2d(1, 8, 3, stride=2, padding=1), nn.ReLU(inplace=True),

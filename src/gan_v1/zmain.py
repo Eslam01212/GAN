@@ -30,12 +30,14 @@ RUN_BASELINE = True           # PPO-S on corrupted profile 0, seeds C.SEEDS
 RUN_ORACLE = False            # optional upper bound: PPO-S trained on each student profile
 RUN_DATASETS = True           # unpaired clean / target streams for the students
 RUN_STUDENTS = True           # zero-shot students, one per profile in C.PROFILES_STUDENT and seed
-RUN_DIAG = False              # optional sim check of the label-free checkpoint score
+RUN_DIAG = True               # sim check of the label-free checkpoint score (DIAG_SEEDS only)
 RUN_EVAL = True               # fair_eval.py on every finished model
 
-STUDENT_MODES = ["gan_kl"]    # proposed. Ablations: add "gan" (KL off) and/or "kl" (GAN off)
+STUDENT_MODES = ["cgan_kl_mt", "gan_kl"]   # proposed + the first gan_v1 loss (GAN + KL) for comparison.
+                                           # more ablations: "cgan_kl" (no mean teacher), "kl_mt" (no GAN)
 STUDENT_TEACHER = "teacher"   # "teacher_nocl" = whole student pipeline from the no-contrastive teacher
-STUDENT_DIAG = False          # keep snapshots for RUN_DIAG (set True BEFORE training the students)
+STUDENT_DIAG = True           # keep snapshots for RUN_DIAG (must be on BEFORE the students train)
+DIAG_SEEDS = [0]              # seeds whose students get snapshots (each costs ~11 x 40 test episodes)
 ORACLE_PROFILES = list(C.PROFILES_STUDENT)
 # ==============================================================================================
 
@@ -140,7 +142,7 @@ def main():
                 for m in STUDENT_MODES:
                     run(f"student {m} profile {k} s{s}", run_path("students", student_name(m, k, s, v)),
                         ["train_student.py", "--mode", m, "--profile", str(k), "--seed", str(s), "--teacher", v]
-                        + (["--diag"] if STUDENT_DIAG else []))
+                        + (["--diag"] if STUDENT_DIAG and s in DIAG_SEEDS else []))
     if RUN_DIAG:
         print("\n===== sim check of the checkpoint score =====", flush=True)
         subprocess.run([PY, "diag_selection.py"], cwd=HERE, check=True)
