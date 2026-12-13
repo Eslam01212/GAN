@@ -11,8 +11,8 @@ Inputs (never paired):  runs/data/target_p<k>  corrupted frames (bag-like, own e
 Student = teacher encoder copy (StudentFusion); the teacher (encoder + PPO heads) stays frozen.
 Mode parts (joined by "_"), on two independently drawn batches per step:
   gan  : D: BCE(D(z_T(clean)), 0.9) + BCE(D(z_S(target)), 0); student: w_adv(epoch) * BCE(D(z_S(target)), 1)
-  cgan : the same, D(z, c) also gets c = clean goal features (d, psi) of each frame, so latents are
-         compared in similar situations instead of over the whole dataset
+  cgan : the same, D(z, c) also gets c = hindsight goal features (d, psi) of each frame (the robot's
+         position HINDSIGHT_S later; bags have no goal), so latents are compared in similar situations
   kl   : W_KL * KL( pi_T(.|clean) || pi_heads(.|z_S(clean)) )                 anti-drift on clean frames
   mt   : W_MT * KL( pi_heads(.|z_EMA(target)) || pi_heads(.|z_S(aug(target))) ) per-frame signal on target
   [USE_NCE] W_NCE * InfoNCE(z_S(target_t), z_S(target_t+1))                  off by default
@@ -50,7 +50,12 @@ def load_stream(folder):
     if not files or not is_done(folder):
         raise FileNotFoundError(f"{folder} is missing or unfinished: run collect_dataset.py first")
     parts = [dict(np.load(f)) for f in files]
-    return {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
+    d = {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
+    if "c" not in d:
+        print(f"[warn] {folder} has no hindsight goals (collected before they were added): the cgan "
+              "condition falls back to prop[:, :2]", flush=True)
+        d["c"] = d["prop"][:, :2].copy()
+    return d
 
 
 def split(d):
@@ -66,12 +71,16 @@ def pairs(d, idx):
 
 
 def batch(d, i, dev):
-    return {k: torch.from_numpy(d[k][i].astype(np.float32)).to(dev) for k in KEYS}
+    out = {k: torch.from_numpy(d[k][i].astype(np.float32)).to(dev) for k in KEYS}
+    if "c" in d:                                               # hindsight goal features (discriminator condition)
+        out["c"] = torch.from_numpy(d["c"][i].astype(np.float32)).to(dev)
+    return out
 
 
 # ----------------------------------------------------------------------------- losses / metrics
 class Disc(nn.Module):
-    """D(z) or, conditional, D(z, c) with c = clean goal features (d, psi)."""
+    """D(z) or, conditional, D(z, c) with c = hindsight goal features (d, psi) of each frame (same kind
+    of goal in both streams, and the only kind a bag has)."""
     def __init__(self, z, c=0, h=C.D_HIDDEN):
         super().__init__()
         sn = nn.utils.parametrizations.spectral_norm
@@ -80,7 +89,7 @@ class Disc(nn.Module):
                                  sn(nn.Linear(h, h)), nn.LeakyReLU(0.2), sn(nn.Linear(h, 1)))
 
     def forward(self, z, obs):
-        return self.net(torch.cat([z, obs["prop"][:, :2]], 1) if self.c else z)
+        return self.net(torch.cat([z, obs["c"]], 1) if self.c else z)
 
 
 def disturb(o, g):

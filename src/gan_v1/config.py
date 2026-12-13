@@ -55,6 +55,11 @@ N_TARGET = 40_000                                      # frames per target strea
 CHUNK = 5_000
 CLEAN_RESET_BASE, TARGET_RESET_BASE = 1_000_000, 2_000_000   # reset seeds far from val/diag/test
 HELDOUT_MOD = 7                                        # episode_id % 7 == 0 -> held out (~14%)
+# Real bags have no goal, so the goal of every target frame is HINDSIGHT: where the robot is HINDSIGHT_S
+# seconds later (or at the end of the episode). The sim target stream does the same, so it rehearses the
+# bags exactly. The clean stream keeps its true goal (for KL) and stores hindsight (d, psi) as "c", the
+# discriminator's condition, so both sides of the discriminator see the same kind of goal.
+HINDSIGHT_S = 5.0
 
 # --- Student (GAN + Policy KL) -------------------------------------------------------------------
 # A mode is a combination of parts, joined by "_":
