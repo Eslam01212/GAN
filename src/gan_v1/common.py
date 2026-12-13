@@ -158,3 +158,17 @@ def load_student_into(model, student_state):
 
 def teacher_zip(variant, seed):
     return os.path.join(run_path("teacher", teacher_name(variant, seed)), "best.zip")
+
+
+# ----------------------------------------------------------------------------- hindsight goals
+def hindsight_goal_feats(x, y, yaw, horizon, dist_norm=10.0):
+    """Goal features for a recording with no goal (a bag, or a sim stream that must look like one).
+    For frame i the goal is the robot's own position `horizon` frames later (or the last frame of the
+    episode). Returns (N, 2): [2*min(d/dist_norm, 1) - 1, psi/pi], the same scaling as prop[0:2]."""
+    x, y, yaw = (np.asarray(v, np.float64) for v in (x, y, yaw))
+    j = np.minimum(np.arange(len(x)) + int(horizon), len(x) - 1)
+    dx, dy = x[j] - x, y[j] - y
+    d = np.hypot(dx, dy)
+    psi = (np.arctan2(dy, dx) - yaw + np.pi) % (2 * np.pi) - np.pi
+    psi[d < 1e-6] = 0.0
+    return np.stack([2.0 * np.minimum(d / dist_norm, 1.0) - 1.0, psi / np.pi], 1).astype(np.float32)

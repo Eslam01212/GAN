@@ -12,8 +12,12 @@ target_p<k>    : DIFFERENT episodes (own reset seeds), driven by the teachers in
                  the env) are stored: no clean copy of a target frame exists anywhere, so the two
                  streams cannot be paired. Later the real bags are written in this same format.
 
-Format: chunk_00000.npz ... with depth (N,1,60,80) float16, lidar (N,180) float16, prop (N,4) float32,
-ep (N,) int32 episode id, t (N,) int32 step in the episode. Episodes with ep % HELDOUT_MOD == 0 are
+Goals: a bag has no goal, so in target_p<k> prop[0:2] (goal distance, heading) is the HINDSIGHT goal: the
+robot's own position HINDSIGHT_S later (or at the episode end). clean_s<seed> keeps the true goal in prop
+(the teacher's actions depend on it, used by KL) and stores the hindsight (d, psi) as c.
+
+Format: chunk_00000.npz ... with depth (N,1,60,80) float16, lidar (N,180) float16, prop (N,6) float32,
+c (N,2) float32 hindsight goal features, ep (N,) int32 episode id, t (N,) int32 step in the episode. Episodes with ep % HELDOUT_MOD == 0 are
 the held-out split (checkpoint score only). Resumes chunk by chunk after a crash.
 """
 import argparse
@@ -24,7 +28,8 @@ os.environ["GAZEBO_MASTER_URI"] = "http://127.0.0.1:2"
 import numpy as np
 
 import config as C
-from common import is_done, mark_done, read_json, run_path, seed_all, teacher_zip, write_json
+from common import (hindsight_goal_feats, is_done, mark_done, read_json, run_path, seed_all, teacher_zip,
+                    write_json)
 from corruption_profiles import sample_profile
 from env_utils import augment_depth_norm, augment_lidar_norm, augment_prop_norm
 
@@ -42,6 +47,7 @@ def save_chunk(folder, idx, rows):
              depth=np.clip(np.stack([r[0]["depth"] for r in rows]), -1, 1).astype(np.float16),
              lidar=np.clip(np.stack([r[0]["lidar"] for r in rows]), -1, 1).astype(np.float16),
              prop=np.clip(np.stack([r[0]["prop"] for r in rows]), -1, 1).astype(np.float32),
+             c=np.stack([r[3] for r in rows]).astype(np.float32),
              ep=np.array([r[1] for r in rows], np.int32), t=np.array([r[2] for r in rows], np.int32))
     os.replace(tmp, path)
 
@@ -73,6 +79,7 @@ def main():
 
     meta = read_json(os.path.join(folder, "meta.json")) or dict(
         stream=a.stream, profile=a.profile, seed=a.seed, teacher_variant=a.teacher, drivers=drivers,
+        hindsight_s=C.HINDSIGHT_S,
         reset_base=reset_base, chunks=0, frames=0, next_ep=0, episodes=0)
     if meta["drivers"] != drivers:
         raise RuntimeError(f"{folder} was started with drivers {meta['drivers']}, now {drivers}: delete it")
@@ -94,13 +101,23 @@ def main():
                 aug = sample_profile(crng, a.profile)
             done = trunc = False
             t = 0
+            ep_rows, pose = [], []
+            core = env.unwrapped.core
             while not (done or trunc):
-                rows.append((corrupt(obs, aug, crng) if a.stream == "target" else obs, ep, t))
+                ep_rows.append([corrupt(obs, aug, crng) if a.stream == "target" else dict(obs), ep, t, None])
+                pose.append((core.x, core.y, core.yaw))
                 act, _ = model.predict(obs, deterministic=False)
                 obs, _, done, trunc, _ = env.step(act)
                 t += 1
-                if len(rows) == C.CHUNK or meta["frames"] + len(rows) >= n_total:
+                if len(rows) + len(ep_rows) == C.CHUNK or meta["frames"] + len(rows) + len(ep_rows) >= n_total:
                     break
+            px, py, pyaw = zip(*pose)
+            c = hindsight_goal_feats(px, py, pyaw, round(C.HINDSIGHT_S / core.dt), core.dist_norm)
+            for r, ci in zip(ep_rows, c):
+                r[3] = ci
+                if a.stream == "target":                 # a bag has no goal: hindsight goal in the input too
+                    r[0] = dict(r[0], prop=np.concatenate([ci, r[0]["prop"][2:]]).astype(np.float32))
+            rows += [tuple(r) for r in ep_rows]
             ep += 1
             if len(rows) >= C.CHUNK or meta["frames"] + len(rows) >= n_total:
                 save_chunk(folder, meta["chunks"], rows)
