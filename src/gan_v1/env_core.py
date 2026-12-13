@@ -48,7 +48,7 @@ class RosNavCore:
         self.v_meas = self.ang_vel = 0.0
         self.goal_x = self.goal_y = self.hdiff = 0.0
         self.depth_h, self.depth_w = 60, 80
-        self.lidar_size, self.prop_size = 180, 4
+        self.lidar_size, self.prop_size = 180, 6   # prop = [d, psi, roll, pitch, v, w]
         self.dt, self.safe, self.max_steps = 0.1, 0.3, 1000
         self.dist_norm, self.v_max, self.w_max = 10.0, 0.8, 9.3
         self.step_i, self.prev_dist = 0, 999.0
@@ -127,7 +127,7 @@ class RosNavCore:
         lidar = lidar_full_norm(front_180, self.lidar_size,
                                 self.scan_range_min, self.scan_range_max)
         hdiff, dist = goal_feats(self.x, self.y, self.yaw, self.goal_x, self.goal_y)
-        prop = navigation_feats(dist, hdiff, self.v_meas, self.ang_vel,
+        prop = navigation_feats(dist, hdiff, self.roll, self.pitch, self.v_meas, self.ang_vel,
                                 self.dist_norm, self.v_max, self.w_max)
         self.hdiff = hdiff
         self.last_reliability[:] = 1.0

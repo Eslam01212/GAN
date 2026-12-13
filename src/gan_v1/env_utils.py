@@ -162,7 +162,7 @@ def augment_lidar_norm(x, p, rng):
 def augment_prop_norm(x, p, rng):
     x = np.asarray(x, np.float32).copy()
 
-    # Keep [goal distance, goal heading] clean; corrupt only [v, w].
+    # Keep [goal distance, goal heading] clean; corrupt the measured part [roll, pitch, v, w].
     y = x[2:].copy()
     y = y * float(p.get("prop_vw_scale", 1.0)) + float(p.get("prop_vw_bias", 0.0))
 
@@ -197,10 +197,15 @@ def goal_feats(x, y, yaw, goal_x, goal_y):
     return wrap_angle(math.atan2(dy, dx) - yaw), dist
 
 
-def navigation_feats(dist, hdiff, linear_vel, angular_vel, dist_norm, v_max, w_max):
+def navigation_feats(dist, hdiff, roll, pitch, linear_vel, angular_vel, dist_norm, v_max, w_max,
+                     tilt_norm=math.radians(30.0)):
+    """prop = [d, psi, roll, pitch, v, w], each in [-1, 1]. Roll / pitch are scaled by the 30 deg
+    tilt limit at which an episode ends (compute_reward), so the full range is used."""
     return np.array([
         2.0 * min(dist / dist_norm, 1.0) - 1.0,
         hdiff / math.pi,
+        np.clip(roll / tilt_norm, -1.0, 1.0),
+        np.clip(pitch / tilt_norm, -1.0, 1.0),
         np.clip(linear_vel / max(v_max, 1e-3), -1.0, 1.0),
         np.clip(angular_vel / max(w_max, 1e-3), -1.0, 1.0),
     ], np.float32)

@@ -1,24 +1,26 @@
 #!/usr/bin/env python3
-"""Train one zero-shot student from unpaired data: GAN latent alignment + Policy KL (+ temporal InfoNCE).
+"""Train one zero-shot student from unpaired data: adversarial latent alignment + Policy KL + mean teacher.
 
-    python3 train_student.py --mode gan_kl --profile 1 --seed 0     # proposed
-    python3 train_student.py --mode gan    --profile 1 --seed 0     # ablation: no KL
-    python3 train_student.py --mode kl     --profile 1 --seed 0     # ablation: no GAN
+    python3 train_student.py --mode cgan_kl_mt --profile 1 --seed 0   # proposed
+    python3 train_student.py --mode gan_kl     --profile 1 --seed 0   # first gan_v1 version (ablation)
+    other ablations: cgan_kl (no mean teacher), kl_mt (no GAN), gan, kl
     add --diag to also keep a snapshot every DIAG_EVERY epochs for the optional sim check
 
 Inputs (never paired):  runs/data/target_p<k>  corrupted frames (bag-like, own episodes)
                         runs/data/clean_s<seed> clean frames of teacher <seed>
 Student = teacher encoder copy (StudentFusion); the teacher (encoder + PPO heads) stays frozen.
-Losses per step, on two independently drawn batches:
-  D       : BCE(D(z_T(clean)), 0.9) + BCE(D(z_S(target)), 0)                       [gan modes]
-  student : w_adv(epoch) * BCE(D(z_S(target)), 1)                                   [gan modes]
-          + W_KL  * KL( pi_T(.|clean) || pi_heads(.|z_S(clean)) )                   [kl modes]
-          + W_NCE * InfoNCE(z_S(target_t), z_S(target_t+1))                         [USE_NCE]
+Mode parts (joined by "_"), on two independently drawn batches per step:
+  gan  : D: BCE(D(z_T(clean)), 0.9) + BCE(D(z_S(target)), 0); student: w_adv(epoch) * BCE(D(z_S(target)), 1)
+  cgan : the same, D(z, c) also gets c = clean goal features (d, psi) of each frame, so latents are
+         compared in similar situations instead of over the whole dataset
+  kl   : W_KL * KL( pi_T(.|clean) || pi_heads(.|z_S(clean)) )                 anti-drift on clean frames
+  mt   : W_MT * KL( pi_heads(.|z_EMA(target)) || pi_heads(.|z_S(aug(target))) ) per-frame signal on target
+  [USE_NCE] W_NCE * InfoNCE(z_S(target_t), z_S(target_t+1))                  off by default
 
 Checkpoint choice WITHOUT any rollout or label from the target domain (so it carries over to real
 bags unchanged). After every epoch, on the HELD-OUT episodes of both streams:
-  score = MMD2(z_S(target_val), z_T(clean_val)) / (same at epoch 0)  +  KL_val / SEL_KL_TOL
-Epoch 0 (= the unadapted teacher encoder) is a candidate. Kept: best.pt (lowest score) and last.pt.
+  score = MMD2(z_S(target_val), z_T(clean_val)) / max(MMD2 at epoch 0, noise floor)  +  KL_val / SEL_KL_TOL
+Candidates: epochs >= SEL_MIN_EPOCH (epoch 0 = the teacher, tested as its own row). Kept: best.pt, last.pt.
 """
 import argparse
 import csv
@@ -69,14 +71,36 @@ def batch(d, i, dev):
 
 # ----------------------------------------------------------------------------- losses / metrics
 class Disc(nn.Module):
-    def __init__(self, z, h=C.D_HIDDEN):
+    """D(z) or, conditional, D(z, c) with c = clean goal features (d, psi)."""
+    def __init__(self, z, c=0, h=C.D_HIDDEN):
         super().__init__()
         sn = nn.utils.parametrizations.spectral_norm
-        self.net = nn.Sequential(sn(nn.Linear(z, h)), nn.LeakyReLU(0.2),
+        self.c = c
+        self.net = nn.Sequential(sn(nn.Linear(z + c, h)), nn.LeakyReLU(0.2),
                                  sn(nn.Linear(h, h)), nn.LeakyReLU(0.2), sn(nn.Linear(h, 1)))
 
-    def forward(self, z):
-        return self.net(z)
+    def forward(self, z, obs):
+        return self.net(torch.cat([z, obs["prop"][:, :2]], 1) if self.c else z)
+
+
+def disturb(o, g):
+    """Generic extra disturbance for the mean-teacher view: Gaussian noise + beam/pixel dropout to max
+    range (1.0, as the env does) on depth and LiDAR, noise on the measured prop part. Never uses the
+    corruption profiles. The goal features (prop[:, :2]) are left as they are."""
+    out = {}
+    for k in ("depth", "lidar"):
+        x = o[k] + C.MT_NOISE * torch.randn(o[k].shape, generator=g, device=o[k].device)
+        drop = torch.rand(o[k].shape, generator=g, device=o[k].device) < C.MT_DROP
+        out[k] = torch.where(drop, torch.ones_like(x), x).clamp(-1, 1)
+    p = o["prop"].clone()
+    p[:, 2:] = (p[:, 2:] + C.MT_NOISE * torch.randn(p[:, 2:].shape, generator=g, device=p.device)).clamp(-1, 1)
+    out["prop"] = p
+    return out
+
+
+def parse_mode(mode):
+    parts = mode.split("_")
+    return dict(adv="gan" in parts or "cgan" in parts, cond="cgan" in parts, kl="kl" in parts, mt="mt" in parts)
 
 
 def info_nce(z0, z1, tau=C.NCE_TAU):
@@ -147,7 +171,9 @@ def main():
     seed_all(1000 * a.seed + a.profile, threads=4)
     rng = np.random.RandomState(1000 * a.seed + a.profile)
     dev = student_device()
-    use_adv, use_kl = a.mode in ("gan_kl", "gan"), a.mode in ("gan_kl", "kl")
+    M = parse_mode(a.mode)
+    use_adv, use_kl, use_mt = M["adv"], M["kl"], M["mt"]
+    g = torch.Generator(device=dev).manual_seed(1000 * a.seed + a.profile)
 
     sfx = "" if a.teacher == "teacher" else f"_{a.teacher}"
     tgt = load_stream(run_path("data", f"target_p{a.profile}{sfx}"))
@@ -167,7 +193,15 @@ def main():
         for p in student.fuse.parameters():
             p.requires_grad_(False)
     zs = lambda o: student(o["depth"], o["lidar"], o["prop"])[0]
-    disc = Disc(C.Z_DIM).to(dev)
+    disc = Disc(C.Z_DIM, 2 if M["cond"] else 0).to(dev)
+    ema = None
+    if use_mt:
+        ema = StudentFusion(C.Z_DIM, C.FEAT_DIM, tgt["lidar"].shape[1], tgt["prop"].shape[1]).to(dev)
+        ema.load_state_dict(student.state_dict())
+        ema.eval()
+        for p in ema.parameters():
+            p.requires_grad_(False)
+        z_ema = lambda o: ema(o["depth"], o["lidar"], o["prop"])[0]
     opt_s = torch.optim.Adam([p for p in student.parameters() if p.requires_grad], lr=C.S_LR)
     opt_d = torch.optim.Adam(disc.parameters(), lr=C.D_LR, betas=(0.5, 0.999))
     bce = nn.BCEWithLogitsLoss()
@@ -178,10 +212,17 @@ def main():
         med = torch.cdist(zt_val, zt_val).median().clamp_min(1e-3).item()
     bws = [0.5 * med, med, 2 * med]
     a_t_val = teacher.dist(zt_val).mean
+    # noise floor of the gap: MMD2 between two random halves of the held-out clean latents
+    nrng = np.random.RandomState(7)
+    null = []
+    for _ in range(5):
+        i = nrng.permutation(len(zt_val))
+        null.append(mmd2(zt_val[i[: len(i) // 2]], zt_val[i[len(i) // 2:]], bws))
+    floor = max(float(np.mean(null) + 2 * np.std(null)), 1e-8)
 
-    state = dict(best=float("inf"), best_epoch=None, mmd0=None)
+    state = dict(best=float("inf"), best_epoch=None, mmd0=None, floor=floor)
     hist_path = os.path.join(folder, "history.csv")
-    cols = ["epoch", "loss_s", "adv", "kl", "nce", "loss_d", "d_acc", "w_adv",
+    cols = ["epoch", "loss_s", "adv", "kl", "mt", "nce", "loss_d", "d_acc", "w_adv",
             "val_mmd_z", "val_mmd_z_ratio", "val_kl", "val_mmd_action", "score", "new_best"]
     with open(hist_path, "w", newline="") as f:
         csv.writer(f).writerow(cols)
@@ -203,10 +244,12 @@ def main():
         if C.FREEZE_FUSE:
             student.fuse.eval()
         if state["mmd0"] is None:
-            state["mmd0"] = max(m, 1e-8)
-        ratio = m / state["mmd0"]
+            state["mmd0"] = m
+            print(f"[{name}] epoch-0 gap {m:.5f}, noise floor {floor:.5f}"
+                  + ("  (gap below noise: domains look alike in latent space)" if m <= floor else ""), flush=True)
+        ratio = m / max(state["mmd0"], floor)
         score = ratio + kl / C.SEL_KL_TOL
-        new = score < state["best"]
+        new = epoch >= C.SEL_MIN_EPOCH and score < state["best"]
         if new:
             state["best"], state["best_epoch"] = score, epoch
             save(os.path.join(folder, "best.pt"), epoch, score)
@@ -220,14 +263,14 @@ def main():
             csv.writer(f).writerow([row.get(c, "") for c in cols])
         print(f"[ep {epoch:03d}] " + " ".join(f"{k}={v}" for k, v in row.items() if k != "epoch"), flush=True)
 
-    evaluate(0, {})                                           # epoch 0 = unadapted teacher encoder
+    evaluate(0, {})                      # epoch 0 = unadapted teacher encoder (logged, candidate only if SEL_MIN_EPOCH=0)
     steps = max(1, len(t_pairs) // C.S_BATCH)
     student.train()
     if C.FREEZE_FUSE:
         student.fuse.eval()
     for ep in range(1, a.epochs + 1):
         w_adv = C.W_ADV * min(1.0, ep / max(1, C.ADV_WARMUP_EPOCHS)) if use_adv else 0.0
-        acc = {k: 0.0 for k in ("loss_s", "adv", "kl", "nce", "loss_d", "d_acc")}
+        acc = {k: 0.0 for k in ("loss_s", "adv", "kl", "mt", "nce", "loss_d", "d_acc")}
         perm = rng.permutation(t_pairs)
         for s in range(steps):
             it = perm[s * C.S_BATCH:(s + 1) * C.S_BATCH]
@@ -238,7 +281,7 @@ def main():
             z0 = zs(o0)
 
             if use_adv:                                       # 1) discriminator
-                lr_, lf_ = disc(zt), disc(z0.detach())
+                lr_, lf_ = disc(zt, oc), disc(z0.detach(), o0)
                 loss_d = bce(lr_, torch.full_like(lr_, C.D_REAL_LABEL)) + bce(lf_, torch.zeros_like(lf_))
                 opt_d.zero_grad(set_to_none=True)
                 loss_d.backward()
@@ -248,7 +291,7 @@ def main():
 
             loss = torch.zeros((), device=dev)                # 2) student
             if use_adv:
-                lf = disc(z0)
+                lf = disc(z0, o0)
                 adv = bce(lf, torch.ones_like(lf))
                 loss = loss + w_adv * adv
                 acc["adv"] += adv.item()
@@ -256,6 +299,13 @@ def main():
                 kl = kl_tq(teacher, zt, zs(oc))
                 loss = loss + C.W_KL * kl
                 acc["kl"] += kl.item()
+            if use_mt:                                        # per-frame signal on target frames
+                with torch.no_grad():
+                    d_ema = teacher.dist(z_ema(o0))
+                d_s = teacher.dist(zs(disturb(o0, g)))
+                mt = torch.distributions.kl_divergence(d_ema, d_s).sum(-1).mean()
+                loss = loss + C.W_MT * mt
+                acc["mt"] += mt.item()
             if C.USE_NCE:
                 nce = info_nce(z0, zs(o1))
                 loss = loss + C.W_NCE * nce
@@ -263,12 +313,21 @@ def main():
             opt_s.zero_grad(set_to_none=True)
             loss.backward()
             opt_s.step()
+            if use_mt:
+                with torch.no_grad():
+                    for pe, ps in zip(ema.parameters(), student.parameters()):
+                        pe.mul_(C.MT_EMA).add_(ps.detach(), alpha=1 - C.MT_EMA)
             acc["loss_s"] += loss.item()
         logs = {k: round(v / steps, 5) for k, v in acc.items()}
         logs["w_adv"] = round(w_adv, 3)
         evaluate(ep, logs)
 
+    if state["best_epoch"] is None:                           # fewer epochs than SEL_MIN_EPOCH
+        import shutil
+        shutil.copy2(os.path.join(folder, "last.pt"), os.path.join(folder, "best.pt"))
+        state["best_epoch"], state["best"] = a.epochs, float("nan")
     mark_done(folder, dict(best_epoch=state["best_epoch"], best_score=state["best"], mmd0=state["mmd0"],
+                           noise_floor=floor, sel_min_epoch=C.SEL_MIN_EPOCH,
                            mode=a.mode, profile=a.profile, seed=a.seed, teacher=a.teacher,
                            epochs=a.epochs, steps_per_epoch=steps))
     print(f"[done] {name}: best epoch {state['best_epoch']} (score {state['best']:.4f}) -> {folder}/best.pt")
