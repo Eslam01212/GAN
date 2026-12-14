@@ -16,6 +16,7 @@ from cv_bridge import CvBridge
 from env_utils import (
     augment_depth_norm, augment_lidar_norm, augment_prop_norm, depth_image_norm,
     goal_feats, lidar_full_norm, navigation_feats, rpy_from_quat, sample_aug, yaw_from_quat,
+    LIDAR_DEG, FRONT90_DEG, pick_deg, scan_angles,
 )
 
 
@@ -48,7 +49,7 @@ class RosNavCore:
         self.v_meas = self.ang_vel = 0.0
         self.goal_x = self.goal_y = self.hdiff = 0.0
         self.depth_h, self.depth_w = 60, 80
-        self.lidar_size, self.prop_size = 180, 6   # prop = [d, psi, roll, pitch, v, w]
+        self.lidar_size, self.prop_size = len(LIDAR_DEG), 6   # prop = [d, psi, roll, pitch, v, w]
         self.dt, self.safe, self.max_steps = 0.1, 0.3, 1000
         self.dist_norm, self.v_max, self.w_max = 10.0, 0.8, 9.3
         self.step_i, self.prev_dist = 0, 999.0
@@ -65,6 +66,7 @@ class RosNavCore:
         x = np.asarray(msg.ranges, np.float32)
         x[~np.isfinite(x)] = msg.range_max
         self.scan = np.clip(x, msg.range_min, msg.range_max)
+        self.scan_ang = scan_angles(msg)
         self.scan_range_min, self.scan_range_max = msg.range_min, msg.range_max
 
     def cb_depth(self, msg):
@@ -118,13 +120,13 @@ class RosNavCore:
         depth = depth_image_norm(self.depth_m, self.depth_h, self.depth_w)
 
         if self.scan is None:
-            front_180, min_scan = None, self.scan_range_max
+            front_lidar, min_scan = None, self.scan_range_max
         else:
-            front_180 = np.concatenate((self.scan[:90], self.scan[-90:]))
-            front_90 = np.concatenate((self.scan[:45], self.scan[-45:]))
+            front_lidar = pick_deg(self.scan, self.scan_ang, LIDAR_DEG)
+            front_90 = pick_deg(self.scan, self.scan_ang, FRONT90_DEG)
             min_scan = float(front_90.min())
 
-        lidar = lidar_full_norm(front_180, self.lidar_size,
+        lidar = lidar_full_norm(front_lidar, self.lidar_size,
                                 self.scan_range_min, self.scan_range_max)
         hdiff, dist = goal_feats(self.x, self.y, self.yaw, self.goal_x, self.goal_y)
         prop = navigation_feats(dist, hdiff, self.roll, self.pitch, self.v_meas, self.ang_vel,
