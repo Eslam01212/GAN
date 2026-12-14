@@ -16,7 +16,7 @@ Goals: a bag has no goal, so in target_p<k> prop[0:2] (goal distance, heading) i
 robot's own position HINDSIGHT_S later (or at the episode end). clean_s<seed> keeps the true goal in prop
 (the teacher's actions depend on it, used by KL) and stores the hindsight (d, psi) as c.
 
-Format: chunk_00000.npz ... with depth (N,1,60,80) float16, lidar (N,180) float16, prop (N,6) float32,
+Format: chunk_00000.npz ... with depth (N,1,60,80) float16, lidar (N,261) float16, prop (N,6) float32,
 c (N,2) float32 hindsight goal features, ep (N,) int32 episode id, t (N,) int32 step in the episode. Episodes with ep % HELDOUT_MOD == 0 are
 the held-out split (checkpoint score only). Resumes chunk by chunk after a crash.
 """
