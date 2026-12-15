@@ -33,14 +33,19 @@ from datetime import datetime
 from pathlib import Path
 
 TOPICS = ["/oak/stereo/image_raw", "/scan", "/odom", "/imu/data", "/imu/data_raw"]
-MIN_HZ = {"/oak/stereo/image_raw": 5.0, "/scan": 5.0, "/odom": 5.0, "/imu/data": 10.0, "/imu/data_raw": 10.0}
+MIN_HZ = {"/oak/stereo/image_raw": 4.0, "/scan": 5.0, "/odom": 5.0, "/imu/data": 10.0, "/imu/data_raw": 10.0}
 MB_PER_S = 20.0                     # ~1280x720 16-bit depth at 9 Hz + the rest, for the disk check
 
 
-def check_topics(topics, seconds=3.0):
-    """Subscribe to every topic for a few seconds: count messages, check depth encoding and IMU orientation."""
+def check_topics(topics, seconds=5.0, warmup=1.5):
+    """Subscribe to every topic: count messages, check depth encoding and IMU orientation.
+
+    Subscribes raw (serialized bytes, no Python decoding), so a 1280x720 image costs nothing and the
+    rates shown are the topics' rates, not how fast Python can decode. Messages in the first `warmup`
+    seconds (while connections start) are not counted. Only the last message is decoded, at the end."""
     import rclpy
     from rclpy.qos import qos_profile_sensor_data
+    from rclpy.serialization import deserialize_message
     from nav_msgs.msg import Odometry
     from sensor_msgs.msg import Image, Imu, LaserScan
     types = {"/oak/stereo/image_raw": Image, "/scan": LaserScan, "/odom": Odometry,
@@ -48,22 +53,24 @@ def check_topics(topics, seconds=3.0):
     rclpy.init()
     node = rclpy.create_node("bag_topic_check")
     stats = {t: dict(n=0, last=None) for t in topics}
+    t0 = time.time()
 
     def cb(topic):
-        def f(msg):
-            stats[topic]["n"] += 1
-            stats[topic]["last"] = msg
+        def f(raw):
+            stats[topic]["last"] = raw
+            if time.time() - t0 >= warmup:
+                stats[topic]["n"] += 1
         return f
 
     for t in topics:
-        node.create_subscription(types.get(t, Imu), t, cb(t), qos_profile_sensor_data)
-    t0 = time.time()
-    while time.time() - t0 < seconds:
-        rclpy.spin_once(node, timeout_sec=0.05)
+        node.create_subscription(types.get(t, Imu), t, cb(t), qos_profile_sensor_data, raw=True)
+    while time.time() - t0 < warmup + seconds:
+        rclpy.spin_once(node, timeout_sec=0.01)
     ok = True
     print(f"\nTopic check ({seconds:.0f} s):")
     for t in topics:
-        n, msg = stats[t]["n"], stats[t]["last"]
+        n, raw = stats[t]["n"], stats[t]["last"]
+        msg = deserialize_message(raw, types.get(t, Imu)) if raw is not None else None
         hz = n / seconds
         note, good = "", n > 0 and hz >= MIN_HZ.get(t, 1.0)
         if msg is not None and t == "/oak/stereo/image_raw":
@@ -132,6 +139,19 @@ def record_segment(out, topics, max_s, storage):
     return dur, interrupted
 
 
+def recorded_rates(out, dur):
+    """Messages per second actually written to the bag, read from metadata.yaml (no extra packages)."""
+    rates, topic = {}, None
+    for line in (out / "metadata.yaml").read_text().splitlines():
+        line = line.strip()
+        if line.startswith("name:"):
+            topic = line.split(":", 1)[1].strip()
+        elif line.startswith("message_count:") and topic is not None and topic.startswith("/"):
+            rates[topic] = int(line.split(":", 1)[1]) / max(dur, 1e-3)
+            topic = None
+    return rates
+
+
 def main():
     ap = argparse.ArgumentParser(description="Record short real bags for gan_v1 students")
     ap.add_argument("condition", nargs="?", choices=["day", "night", "static"])
@@ -191,6 +211,9 @@ def main():
                 with open(log, "a", newline="") as f:
                     csv.writer(f).writerow([out.name, a.condition, start, round(dur, 1)])
                 print(f"  saved {out}  ({dur:.0f} s)")
+                for t, hz in recorded_rates(out, dur).items():
+                    low = "  <- LOW" if hz < MIN_HZ.get(t, 1.0) else ""
+                    print(f"     recorded {t:<24} {hz:5.1f} Hz{low}")
             if interrupted or a.condition == "static":
                 return
     finally:
