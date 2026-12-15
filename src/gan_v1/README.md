@@ -91,3 +91,23 @@ How to drive: short trips to a target (5-30 s each), forward only at 0.3-0.7 m/s
 turning on the spot is fine), pass obstacles at 0.5-1.5 m without touching, cover slopes and rough ground,
 turn left and right about equally, vary routes, no stops longer than ~2 s, people out of view.
 Aim for 30-60 min in total, half day and half night.
+
+## Converting real bags (`real/bags_to_chunks.py`)
+
+```
+cd src/gan_v1
+python3 real/bags_to_chunks.py <bag folders...> [--hfov-sim DEG --hfov-real DEG]   # -> runs/data/target_real/
+```
+Each argument is a bag folder or a folder holding bag folders; `static` folders are skipped. One sample per
+depth frame, built like `env_core._obs`: depth centre-cropped to the sim's 4:3 view (and to its field of view
+when both FOVs are given) -> 80x60; lidar = nearest beam to each of -130..+130 deg, inf = 3.5 m; prop =
+[hindsight d, hindsight psi, roll, pitch, v, w]. Roll / pitch come from a complementary filter on
+`/imu/data_raw` (old bags have no `/imu/data`), w from the gyro, v = |odom twist|.
+
+The hindsight path is dead-reckoned from the odom speed and the gyro, not taken from the odom positions:
+in the December 2026 bags the odom positions do not follow the robot's heading (hindsight goals ~100 deg off),
+while on the October bags both ways agree within 3 cm / 3 deg.
+
+Dropped: reversing frames, standing still with the hindsight goal < 0.2 m away, no scan within 0.15 s, tilt
+> 30 deg, segments with < 50 usable frames. `segments.csv` lists every bag with what was kept and why.
+Same chunk format as `target_p<k>`; long segments are cut into 30 s episodes for the held-out split.
