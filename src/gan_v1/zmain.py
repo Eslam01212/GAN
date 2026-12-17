@@ -30,6 +30,7 @@ RUN_BASELINE = True           # PPO-S on corrupted profile 0, seeds C.SEEDS
 RUN_ORACLE = False            # optional upper bound: PPO-S trained on each student profile
 RUN_DATASETS = True           # unpaired clean / target streams for the students
 RUN_STUDENTS = True           # zero-shot students, one per profile in C.PROFILES_STUDENT and seed
+RUN_REAL_STUDENTS = False     # students on the real bags (runs/data/target_real, from real/bags_to_chunks.py)
 RUN_DIAG = True               # sim check of the label-free checkpoint score (DIAG_SEEDS only)
 RUN_EVAL = True               # fair_eval.py on every finished model
 
@@ -79,6 +80,11 @@ def check_stale():
                 for src in (tz, os.path.join(run_path("data", f"clean_s{s}{sfx}"), "DONE"),
                             os.path.join(run_path("data", f"target_p{k}{sfx}"), "DONE")):
                     older(os.path.join(sd, "DONE"), src, os.path.relpath(sd, HERE))
+        for m in C.STUDENT_MODES:
+            sd = run_path("students", student_name(m, "real", s, v))
+            for src in (tz, os.path.join(run_path("data", f"clean_s{s}{sfx}"), "DONE"),
+                        os.path.join(run_path("data", "target_real"), "DONE")):
+                older(os.path.join(sd, "DONE"), src, os.path.relpath(sd, HERE))
     cells = os.path.join(C.RUNS, "eval", "cells")
     if os.path.isdir(cells):
         for f in os.listdir(cells):
@@ -143,6 +149,14 @@ def main():
                     run(f"student {m} profile {k} s{s}", run_path("students", student_name(m, k, s, v)),
                         ["train_student.py", "--mode", m, "--profile", str(k), "--seed", str(s), "--teacher", v]
                         + (["--diag"] if STUDENT_DIAG and s in DIAG_SEEDS else []))
+    if RUN_REAL_STUDENTS:
+        if not os.path.exists(os.path.join(run_path("data", "target_real"), "DONE")):
+            sys.exit("[STOP] RUN_REAL_STUDENTS: runs/data/target_real is missing. Run real/bags_to_chunks.py "
+                     "on the bags first (or unzip target_real.zip into runs/data/).")
+        for s in C.SEEDS:
+            for m in STUDENT_MODES:
+                run(f"real student {m} s{s}", run_path("students", student_name(m, "real", s, v)),
+                    ["train_student.py", "--mode", m, "--profile", "real", "--seed", str(s), "--teacher", v])
     if RUN_DIAG:
         print("\n===== sim check of the checkpoint score =====", flush=True)
         subprocess.run([PY, "diag_selection.py"], cwd=HERE, check=True)

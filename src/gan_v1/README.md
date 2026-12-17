@@ -91,3 +91,34 @@ How to drive: short trips to a target (5-30 s each), forward only at 0.3-0.7 m/s
 turning on the spot is fine), pass obstacles at 0.5-1.5 m without touching, cover slopes and rough ground,
 turn left and right about equally, vary routes, no stops longer than ~2 s, people out of view.
 Aim for 30-60 min in total, half day and half night.
+
+## Converting real bags (`real/bags_to_chunks.py`)
+
+```
+cd src/gan_v1
+python3 real/bags_to_chunks.py <bag folders...>     # -> runs/data/target_real/
+```
+Each argument is a bag folder or a folder holding bag folders; `static` folders are skipped. One sample per
+depth frame, built like `env_core._obs`: depth cropped to exactly what the sim camera sees (from both
+`camera_info`: real HFOV 64.9 deg, sim 59.0 deg; `SIM_CAM` / `REAL_CAM` in the script) -> 80x60; lidar = nearest beam to each of -130..+130 deg, inf = 3.5 m; prop =
+[hindsight d, hindsight psi, roll, pitch, v, w]. Roll / pitch come from a complementary filter on
+`/imu/data_raw` (old bags have no `/imu/data`), w from the gyro, v = |odom twist|.
+
+The hindsight path is dead-reckoned from the odom speed and the gyro, not taken from the odom positions:
+in the December 2026 bags the odom positions do not follow the robot's heading (hindsight goals ~100 deg off),
+while on the October bags both ways agree within 3 cm / 3 deg.
+
+Dropped: reversing frames, standing still with the hindsight goal < 0.2 m away, no scan within 0.15 s, tilt
+> 30 deg, segments with < 50 usable frames. `segments.csv` lists every bag with what was kept and why.
+Same chunk format as `target_p<k>`; long segments are cut into 30 s episodes for the held-out split.
+
+## Students on the real bags, and the robot test
+1. Put the converted bags in `runs/data/target_real/` (`real/bags_to_chunks.py`, or unzip `target_real.zip` into `runs/data/`).
+2. `zmain.py`: `RUN_REAL_STUDENTS = True`. It trains `<mode>_preal_s<seed>` for every mode in `STUDENT_MODES` and seed,
+   from the same teachers and `clean_s<seed>` streams as the sim students (needs those finished). No Gazebo is used;
+   the checkpoint is chosen by the same label-free score. Sim eval and the sim check skip these students.
+   Single run: `python3 train_student.py --mode cgan_kl_mt --profile real --seed 0`.
+3. On the robot: `real/deploy.py` (see its header). It builds the observation exactly as the converter
+   (checked on a real bag: depth identical, roll / pitch within ~1 deg, same dead-reckoned path), maps actions
+   to `/cmd_vel` as `env_teacher.step`, and logs every trial to `real_runs/trials.csv` (+ a per-step CSV).
+   It keeps the shell's `ROS_DOMAIN_ID`.

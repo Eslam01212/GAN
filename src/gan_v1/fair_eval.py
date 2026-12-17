@@ -63,7 +63,7 @@ def discover():
                 jobs.append((f"oracle_p{info['profile']}", s, info["profile"], ("ppo", os.path.join(f, "best.zip"))))
     for f in sorted(glob.glob(run_path("students", "*"))):
         info = read_json(os.path.join(f, "DONE"))
-        if not info or info["seed"] not in C.SEEDS:
+        if not info or info["seed"] not in C.SEEDS or info["profile"] == "real":   # real students: tested on the robot
             continue
         k, s = info["profile"], info["seed"]
         base = f"{info['mode']}_p{k}" + ("" if info["teacher"] == "teacher" else f"_from_{info['teacher']}")

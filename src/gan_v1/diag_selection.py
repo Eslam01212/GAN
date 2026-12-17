@@ -51,7 +51,8 @@ def main():
     ap.add_argument("--keep", action="store_true")
     a = ap.parse_args()
     folders = [f for f in sorted(glob.glob(run_path("students", "*")))
-               if read_json(os.path.join(f, "DONE")) and glob.glob(os.path.join(f, "diag", "ep*.pt"))]
+               if read_json(os.path.join(f, "DONE")) and glob.glob(os.path.join(f, "diag", "ep*.pt"))
+               and read_json(os.path.join(f, "DONE")).get("profile") != "real"]
     if not folders:
         print("[diag] no student with snapshots (train with --diag / STUDENT_DIAG = True)")
         return

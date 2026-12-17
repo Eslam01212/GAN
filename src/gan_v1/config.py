@@ -14,6 +14,7 @@ RUNS = os.path.join(HERE, "runs")                      # everything produced goe
 SEEDS = [0, 1, 2]
 PROFILES_STUDENT = [1, 2, 3]                           # one student per profile
 BASELINE_PROFILE = 0                                   # PPO-S is trained on corrupted profile 0
+REAL_PROFILE_ID = 9                                    # random-seed id of the real-bag students (profile "real")
 EVAL_PROFILES = [0, 1, 2, 3]                           # fair_eval test profiles
 EVAL_CLEAN = True                                      # also test every model on clean observations
 EVAL_STUDENT_LAST = False                              # also test the students' LAST epoch (no selection)
