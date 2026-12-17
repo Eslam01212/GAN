@@ -3,6 +3,7 @@
 
     python3 train_student.py --mode cgan_kl_mt --profile 1 --seed 0   # proposed
     python3 train_student.py --mode gan_kl     --profile 1 --seed 0   # first gan_v1 version (ablation)
+    python3 train_student.py --mode cgan_kl_mt --profile real --seed 0   # real bags: runs/data/target_real
     other ablations: cgan_kl (no mean teacher), kl_mt (no GAN), gan, kl
     add --diag to also keep a snapshot every DIAG_EVERY epochs for the optional sim check
 
@@ -161,10 +162,14 @@ def encode(fn, d, idx, dev, bs=512):
 
 
 # ----------------------------------------------------------------------------- main
+def profile_arg(v):
+    return "real" if v == "real" else int(v)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", choices=C.STUDENT_MODES, required=True)
-    ap.add_argument("--profile", type=int, required=True)
+    ap.add_argument("--profile", type=profile_arg, required=True, help="1, 2, 3 ... or real (real bags)")
     ap.add_argument("--seed", type=int, required=True)
     ap.add_argument("--teacher", default="teacher")
     ap.add_argument("--diag", action="store_true")
@@ -177,15 +182,19 @@ def main():
         print(f"[skip] {name} is done (delete {folder} to redo)")
         return
     os.makedirs(folder, exist_ok=True)
-    seed_all(1000 * a.seed + a.profile, threads=4)
-    rng = np.random.RandomState(1000 * a.seed + a.profile)
+    pnum = C.REAL_PROFILE_ID if a.profile == "real" else a.profile     # for the random seeds only
+    if a.diag and a.profile == "real":
+        raise SystemExit("--diag needs the simulator profile; a real-bag student has none")
+    seed_all(1000 * a.seed + pnum, threads=4)
+    rng = np.random.RandomState(1000 * a.seed + pnum)
     dev = student_device()
     M = parse_mode(a.mode)
     use_adv, use_kl, use_mt = M["adv"], M["kl"], M["mt"]
-    g = torch.Generator(device=dev).manual_seed(1000 * a.seed + a.profile)
+    g = torch.Generator(device=dev).manual_seed(1000 * a.seed + pnum)
 
     sfx = "" if a.teacher == "teacher" else f"_{a.teacher}"
-    tgt = load_stream(run_path("data", f"target_p{a.profile}{sfx}"))
+    # Real bags do not depend on a teacher (nobody's policy drove them), so one target_real for all.
+    tgt = load_stream(run_path("data", "target_real" if a.profile == "real" else f"target_p{a.profile}{sfx}"))
     cln = load_stream(run_path("data", f"clean_s{a.seed}{sfx}"))
     t_tr, t_va = split(tgt)
     c_tr, c_va = split(cln)

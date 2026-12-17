@@ -111,3 +111,14 @@ while on the October bags both ways agree within 3 cm / 3 deg.
 Dropped: reversing frames, standing still with the hindsight goal < 0.2 m away, no scan within 0.15 s, tilt
 > 30 deg, segments with < 50 usable frames. `segments.csv` lists every bag with what was kept and why.
 Same chunk format as `target_p<k>`; long segments are cut into 30 s episodes for the held-out split.
+
+## Students on the real bags, and the robot test
+1. Put the converted bags in `runs/data/target_real/` (`real/bags_to_chunks.py`, or unzip `target_real.zip` into `runs/data/`).
+2. `zmain.py`: `RUN_REAL_STUDENTS = True`. It trains `<mode>_preal_s<seed>` for every mode in `STUDENT_MODES` and seed,
+   from the same teachers and `clean_s<seed>` streams as the sim students (needs those finished). No Gazebo is used;
+   the checkpoint is chosen by the same label-free score. Sim eval and the sim check skip these students.
+   Single run: `python3 train_student.py --mode cgan_kl_mt --profile real --seed 0`.
+3. On the robot: `real/deploy.py` (see its header). It builds the observation exactly as the converter
+   (checked on a real bag: depth identical, roll / pitch within ~1 deg, same dead-reckoned path), maps actions
+   to `/cmd_vel` as `env_teacher.step`, and logs every trial to `real_runs/trials.csv` (+ a per-step CSV).
+   Use the same `--hfov-sim / --hfov-real` as for the converter. It keeps the shell's `ROS_DOMAIN_ID`.
