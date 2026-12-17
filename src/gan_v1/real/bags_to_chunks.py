@@ -8,8 +8,8 @@ Each argument is a bag folder (has metadata.yaml) or a folder that contains bag 
 Folders named "static" are skipped (sensor noise only, no driving). Run from src/gan_v1.
 
 Every depth frame becomes one sample, built exactly as env_core._obs builds a sim observation:
-  depth  1280x720 16UC1 (mm) -> centre crop to the sim camera's aspect / field of view -> invalid = 5 m
-         -> cv2.INTER_AREA to 80x60 -> [-1, 1]                          (env_utils.depth_image_norm)
+  depth  1280x720 16UC1 (mm) -> crop to the sim camera's field of view (crop_box, from both camera_info)
+         -> invalid = 5 m -> cv2.INTER_AREA to 80x60 -> [-1, 1]         (env_utils.depth_image_norm)
   lidar  the nearest beam to each of -130..+130 deg (1 deg, by angle), inf / NaN = 3.5 m, clipped to
          [range_min, 3.5] -> [-1, 1]                                     (env_utils.pick_deg, lidar_full_norm)
   prop   [d, psi, roll, pitch, v, w] (env_utils.navigation_feats). A bag has no goal, so (d, psi) is the
@@ -73,20 +73,30 @@ def find_bags(paths):
     return out
 
 
-def crop_box(h, w, hfov_sim, hfov_real):
-    """Centre crop (rows, cols) giving the sim camera's aspect (4:3) and, if both FOVs are known, its FOV."""
-    cw = w
-    if hfov_sim and hfov_real and hfov_sim < hfov_real:
-        cw = w * math.tan(math.radians(hfov_sim) / 2) / math.tan(math.radians(hfov_real) / 2)
-    ch = cw * DEPTH_H / DEPTH_W
-    if ch > h:                                     # not enough rows: keep all rows, narrow the width
-        ch, cw = h, h * DEPTH_W / DEPTH_H
-    cw, ch = int(round(cw)), int(round(ch))
-    r0, c0 = (h - ch) // 2, (w - cw) // 2
-    return slice(r0, r0 + ch), slice(c0, c0 + cw)
+# Depth camera intrinsics (camera_info), measured 2026-12-17. The sim camera (/camera/depth/camera_info in
+# Gazebo) and the real OAK stereo depth (/oak/stereo/camera_info) are both 1280x720, but the real one sees
+# wider: HFOV 64.9 vs 59.0 deg, VFOV 39.4 vs 35.3 deg. env_core resizes the WHOLE sim image to 80x60 (16:9
+# squeezed into 4:3), so the real image is cropped to exactly the sim's view and then resized the same way.
+SIM_CAM = dict(w=1280, h=720, fx=1131.2017905548394, fy=1131.2017905548394, cx=640.5, cy=360.5)
+REAL_CAM = dict(w=1280, h=720, fx=1006.7540893554688, fy=1006.4078369140625, cx=644.779541015625,
+                cy=373.3737487792969)
 
 
-def depth_from_msg(m, box_cache, a):
+def crop_box(h, w, sim=SIM_CAM, real=REAL_CAM):
+    """(rows, cols) of the real image that see what the sim camera sees: the sim image corners projected
+    into the real camera (pinhole, no distortion; both report zero distortion)."""
+    kx, ky = w / real["w"], h / real["h"]                 # real intrinsics at this message's resolution
+    fx, fy, cx, cy = real["fx"] * kx, real["fy"] * ky, real["cx"] * kx, real["cy"] * ky
+    x0 = cx - sim["cx"] * fx / sim["fx"]
+    x1 = cx + (sim["w"] - sim["cx"]) * fx / sim["fx"]
+    y0 = cy - sim["cy"] * fy / sim["fy"]
+    y1 = cy + (sim["h"] - sim["cy"]) * fy / sim["fy"]
+    r0, r1 = max(0, int(round(y0))), min(h, int(round(y1)))
+    c0, c1 = max(0, int(round(x0))), min(w, int(round(x1)))
+    return slice(r0, r1), slice(c0, c1)
+
+
+def depth_from_msg(m, box_cache):
     if m.encoding not in ("16UC1", "32FC1"):
         raise ValueError(f"depth encoding {m.encoding}")
     dt, scale = (np.uint16, 0.001) if m.encoding == "16UC1" else (np.float32, 1.0)
@@ -94,7 +104,7 @@ def depth_from_msg(m, box_cache, a):
     d = np.frombuffer(m.data, dtype=dt).reshape(m.height, cols)[:, :m.width]
     key = (m.height, m.width)
     if key not in box_cache:
-        box_cache[key] = crop_box(m.height, m.width, a.hfov_sim, a.hfov_real)
+        box_cache[key] = crop_box(m.height, m.width)
     rs, cs = box_cache[key]
     x = d[rs, cs].astype(np.float32) * scale
     valid = float(np.mean(x > 0))
@@ -140,7 +150,7 @@ def read_bag(path, a):
             t = t * 1e-9
             m = r.deserialize(raw, c.msgtype)
             if c.topic == DEPTH_TOPIC:
-                x, v = depth_from_msg(m, box_cache, a)
+                x, v = depth_from_msg(m, box_cache)
                 D["dt"].append(t); D["depth"].append(x.astype(np.float16)); D["dvalid"].append(v)
             elif c.topic == SCAN_TOPIC:
                 x, f = lidar_from_msg(m)
@@ -260,8 +270,6 @@ def main():
     ap.add_argument("--out", default=None, help="default: runs/data/target_real")
     ap.add_argument("--tilt", choices=("auto", "imu", "raw"), default="raw",
                     help="roll/pitch from /imu/data (imu), from /imu/data_raw (raw), or imu when present")
-    ap.add_argument("--hfov-sim", type=float, default=None, help="sim depth camera horizontal FOV (deg)")
-    ap.add_argument("--hfov-real", type=float, default=None, help="real depth camera horizontal FOV (deg)")
     ap.add_argument("--min-move", type=float, default=0.2, help="m; still + hindsight goal closer = drop")
     ap.add_argument("--min-frames", type=int, default=50, help="drop a segment with fewer kept frames")
     ap.add_argument("--episode-s", type=float, default=30.0, help="cut segments into episodes this long")
@@ -274,8 +282,6 @@ def main():
     os.makedirs(out, exist_ok=True)
     for f in Path(out).glob("chunk_*.npz"):
         f.unlink()
-    if not (a.hfov_sim and a.hfov_real):
-        print("NOTE: --hfov-sim / --hfov-real not given: depth is only centre-cropped to the sim's 4:3 aspect.")
 
     bags = find_bags(a.paths)
     rows, chunks, ep, frames = [], 0, 0, 0
@@ -336,7 +342,7 @@ def main():
         wr.writeheader()
         wr.writerows(report)
     meta = dict(stream="target", profile="real", frames=frames, chunks=chunks, episodes=ep,
-                hindsight_s=C.HINDSIGHT_S, tilt=a.tilt, hfov_sim=a.hfov_sim, hfov_real=a.hfov_real,
+                hindsight_s=C.HINDSIGHT_S, tilt=a.tilt, depth_crop=[[b.start, b.stop] for b in crop_box(720, 1280)],
                 min_move=a.min_move, min_frames=a.min_frames, episode_s=a.episode_s,
                 heldout_episodes=sum(1 for e in range(ep) if e % C.HELDOUT_MOD == 0),
                 bags=[str(b) for b in bags])

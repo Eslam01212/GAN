@@ -96,11 +96,11 @@ Aim for 30-60 min in total, half day and half night.
 
 ```
 cd src/gan_v1
-python3 real/bags_to_chunks.py <bag folders...> [--hfov-sim DEG --hfov-real DEG]   # -> runs/data/target_real/
+python3 real/bags_to_chunks.py <bag folders...>     # -> runs/data/target_real/
 ```
 Each argument is a bag folder or a folder holding bag folders; `static` folders are skipped. One sample per
-depth frame, built like `env_core._obs`: depth centre-cropped to the sim's 4:3 view (and to its field of view
-when both FOVs are given) -> 80x60; lidar = nearest beam to each of -130..+130 deg, inf = 3.5 m; prop =
+depth frame, built like `env_core._obs`: depth cropped to exactly what the sim camera sees (from both
+`camera_info`: real HFOV 64.9 deg, sim 59.0 deg; `SIM_CAM` / `REAL_CAM` in the script) -> 80x60; lidar = nearest beam to each of -130..+130 deg, inf = 3.5 m; prop =
 [hindsight d, hindsight psi, roll, pitch, v, w]. Roll / pitch come from a complementary filter on
 `/imu/data_raw` (old bags have no `/imu/data`), w from the gyro, v = |odom twist|.
 
@@ -121,4 +121,4 @@ Same chunk format as `target_p<k>`; long segments are cut into 30 s episodes for
 3. On the robot: `real/deploy.py` (see its header). It builds the observation exactly as the converter
    (checked on a real bag: depth identical, roll / pitch within ~1 deg, same dead-reckoned path), maps actions
    to `/cmd_vel` as `env_teacher.step`, and logs every trial to `real_runs/trials.csv` (+ a per-step CSV).
-   Use the same `--hfov-sim / --hfov-real` as for the converter. It keeps the shell's `ROS_DOMAIN_ID`.
+   It keeps the shell's `ROS_DOMAIN_ID`.

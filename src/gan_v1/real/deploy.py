@@ -14,7 +14,7 @@ press ENTER to drive; ENTER or Ctrl+C stops it at any time (the robot is always 
 
 The observation is built EXACTLY like real/bags_to_chunks.py (the student's real training data), which
 mirrors env_core._obs in the sim:
-  depth  crop_box (sim aspect / FOV: pass the same --hfov-sim / --hfov-real as the converter) -> 80x60
+  depth  crop_box (the sim camera's field of view, from both camera_info) -> 80x60
   lidar  nearest beam to each of -130..+130 deg, inf = 3.5 m;  collision = front +-45 deg < 0.30 m, 3 steps
   prop   [d, psi, roll, pitch, v, w]: roll / pitch from the same complementary filter on /imu/data_raw,
          w = gyro z, v = |odom twist|; d / psi to the goal from the pose below.
@@ -62,8 +62,7 @@ K_TILT = 0.98                       # complementary filter, as bags_to_chunks.ti
 class ObsBuilder:
     """Message callbacks -> policy observation. No ROS inside, so it can be fed from a bag (test)."""
 
-    def __init__(self, hfov_sim=None, hfov_real=None, pose="dr"):
-        self.a = argparse.Namespace(hfov_sim=hfov_sim, hfov_real=hfov_real)
+    def __init__(self, pose="dr"):
         self.box = {}
         self.pose = pose
         self.depth = self.lidar = None
@@ -86,7 +85,7 @@ class ObsBuilder:
 
     # --- callbacks -------------------------------------------------------------------------
     def on_depth(self, msg):
-        self.depth, _ = depth_from_msg(msg, self.box, self.a)
+        self.depth, _ = depth_from_msg(msg, self.box)
 
     def on_scan(self, msg):
         self.lidar, self.front_min = lidar_from_msg(msg)
@@ -196,8 +195,6 @@ def main():
     ap.add_argument("--goal", type=float, nargs=2, required=True, metavar=("X", "Y"),
                     help="goal in metres in the start frame (x forward, y left)")
     ap.add_argument("--pose", choices=("dr", "gps"), default="dr")
-    ap.add_argument("--hfov-sim", type=float, default=None)
-    ap.add_argument("--hfov-real", type=float, default=None)
     ap.add_argument("--w-cap", type=float, default=None, help="limit |w| (rad/s) on the robot")
     ap.add_argument("--max-s", type=float, default=120.0, help="timeout (s)")
     ap.add_argument("--out", default="real_runs")
@@ -211,7 +208,7 @@ def main():
     from sensor_msgs.msg import Image, Imu, LaserScan, NavSatFix
 
     model = load_policy(a.zip, a.student)
-    ob = ObsBuilder(a.hfov_sim, a.hfov_real, a.pose)
+    ob = ObsBuilder(a.pose)
     rclpy.init()
     node = Node("gan_v1_deploy")
     now = lambda: node.get_clock().now().nanoseconds * 1e-9                   # noqa: E731
