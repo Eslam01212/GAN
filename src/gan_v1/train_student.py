@@ -71,6 +71,16 @@ def pairs(d, idx):
     return idx[ok]
 
 
+def hindsight_view(o):
+    """The same clean frames with prop[:, :2] = hindsight goal (d, psi) = c, i.e. the goal a bag or a target
+    frame carries. Used for every latent that is COMPARED with target latents (discriminator, score MMD),
+    so both sides see the same kind of goal and the goal channel cannot tell the streams apart. KL keeps the
+    true goal, because the teacher's actions depend on it."""
+    if "c" not in o:
+        return o
+    return dict(o, prop=torch.cat([o["c"], o["prop"][:, 2:]], 1))
+
+
 def batch(d, i, dev):
     out = {k: torch.from_numpy(d[k][i].astype(np.float32)).to(dev) for k in KEYS}
     if "c" in d:                                               # hindsight goal features (discriminator condition)
@@ -225,17 +235,19 @@ def main():
     bce = nn.BCEWithLogitsLoss()
 
     # fixed reference for the score: teacher latents of the held-out clean frames
-    zt_val = encode(teacher.z, cln, sel_c, dev)
+    zt_val = encode(teacher.z, cln, sel_c, dev)                    # true goal: KL reference
+    zt_val_al = (encode(lambda o: teacher.z(hindsight_view(o)), cln, sel_c, dev)
+                 if C.ALIGN_HINDSIGHT else zt_val)                   # alignment reference for the MMD
     with torch.no_grad():
-        med = torch.cdist(zt_val, zt_val).median().clamp_min(1e-3).item()
+        med = torch.cdist(zt_val_al, zt_val_al).median().clamp_min(1e-3).item()
     bws = [0.5 * med, med, 2 * med]
     a_t_val = teacher.dist(zt_val).mean
     # noise floor of the gap: MMD2 between two random halves of the held-out clean latents
     nrng = np.random.RandomState(7)
     null = []
     for _ in range(5):
-        i = nrng.permutation(len(zt_val))
-        null.append(mmd2(zt_val[i[: len(i) // 2]], zt_val[i[len(i) // 2:]], bws))
+        i = nrng.permutation(len(zt_val_al))
+        null.append(mmd2(zt_val_al[i[: len(i) // 2]], zt_val_al[i[len(i) // 2:]], bws))
     floor = max(float(np.mean(null) + 2 * np.std(null)), 1e-8)
 
     state = dict(best=float("inf"), best_epoch=None, mmd0=None, floor=floor)
@@ -255,7 +267,7 @@ def main():
         with torch.no_grad():
             zs_t = encode(zs, tgt, sel_t, dev)
             zs_c = encode(zs, cln, sel_c, dev)
-            m = mmd2(zs_t, zt_val, bws)
+            m = mmd2(zs_t, zt_val_al, bws)
             kl = float(torch.distributions.kl_divergence(teacher.dist(zt_val), teacher.dist(zs_c)).sum(-1).mean())
             am = mmd2(teacher.dist(zs_t).mean, a_t_val, [0.25, 0.5, 1.0])
         student.train()
@@ -295,11 +307,12 @@ def main():
             ic = rng.choice(c_tr, len(it), replace=False)     # independent draw: no pairing
             o0, o1, oc = batch(tgt, it, dev), batch(tgt, it + 1, dev), batch(cln, ic, dev)
             with torch.no_grad():
-                zt = teacher.z(oc)
+                zt = teacher.z(oc)                            # true goal: KL target
+                zt_al = teacher.z(hindsight_view(oc)) if C.ALIGN_HINDSIGHT else zt   # compared with target
             z0 = zs(o0)
 
             if use_adv:                                       # 1) discriminator
-                lr_, lf_ = disc(zt, oc), disc(z0.detach(), o0)
+                lr_, lf_ = disc(zt_al, oc), disc(z0.detach(), o0)
                 loss_d = bce(lr_, torch.full_like(lr_, C.D_REAL_LABEL)) + bce(lf_, torch.zeros_like(lf_))
                 opt_d.zero_grad(set_to_none=True)
                 loss_d.backward()
@@ -346,6 +359,7 @@ def main():
         state["best_epoch"], state["best"] = a.epochs, float("nan")
     mark_done(folder, dict(best_epoch=state["best_epoch"], best_score=state["best"], mmd0=state["mmd0"],
                            noise_floor=floor, sel_min_epoch=C.SEL_MIN_EPOCH,
+                           align_hindsight=bool(C.ALIGN_HINDSIGHT),
                            mode=a.mode, profile=a.profile, seed=a.seed, teacher=a.teacher,
                            epochs=a.epochs, steps_per_epoch=steps))
     print(f"[done] {name}: best epoch {state['best_epoch']} (score {state['best']:.4f}) -> {folder}/best.pt")

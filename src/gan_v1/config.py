@@ -61,6 +61,12 @@ HELDOUT_MOD = 7                                        # episode_id % 7 == 0 -> 
 # bags exactly. The clean stream keeps its true goal (for KL) and stores hindsight (d, psi) as "c", the
 # discriminator's condition, so both sides of the discriminator see the same kind of goal.
 HINDSIGHT_S = 5.0
+# Latents compared with target latents (discriminator "real" side, score MMD) are computed from the clean
+# frames with prop[0:2] = hindsight goal c, the same kind of goal the target frames carry. With False (first
+# gan_v1 rerun), clean latents had the TRUE goal (median 8.6 m) and target latents the hindsight goal
+# (median 1.7 m): goal distance alone told the streams apart ~89% of the time, so the GAN and the score
+# partly aligned goal encodings instead of sensor corruption. KL always uses the true goal.
+ALIGN_HINDSIGHT = True
 
 # --- Student (GAN + Policy KL) -------------------------------------------------------------------
 # A mode is a combination of parts, joined by "_":
@@ -69,7 +75,7 @@ HINDSIGHT_S = 5.0
 PROPOSED_MODE = "cgan_kl_mt"
 STUDENT_MODES = ("cgan_kl_mt", "cgan_kl", "kl_mt", "gan_kl", "gan", "kl")   # gan_kl = first gan_v1 run
 FREEZE_FUSE = True                                     # keep the teacher fusion layer (anchors z)
-S_EPOCHS = 60
+S_EPOCHS = 100                                         # was 60: 9 of 20 students in the first rerun picked epoch >= 58, score still falling
 S_BATCH = 256
 S_LR = 1e-4
 D_LR = 2e-4                                            # discriminator a bit faster (TTUR)
