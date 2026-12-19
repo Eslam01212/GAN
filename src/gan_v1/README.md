@@ -68,7 +68,7 @@ so they avoid every world's obstacles; with the same model set the map2 goal pos
 | InfoNCE weight | 0.01 | off (`USE_NCE`, weight 0.1 if on) | it moved the student away from the teacher in the first run |
 | mean teacher | none | weight 1.0, EMA 0.99, extra noise 0.05 + 10% dropout | per-frame signal on target frames |
 | discriminator input | z | z + clean goal (d, ψ) (`cgan`) | compare latents in similar situations |
-| batch / epochs | 2048 / 100 (≈25 updates per epoch) | 256 / 60 | more GAN updates |
+| batch / epochs | 2048 / 100 (≈25 updates per epoch) | 256 / 100 (60 in the first rerun) | more GAN updates; at 60, 9 of 20 students picked epoch ≥ 58 |
 | checkpoints | every 10 epochs, picked by target-profile rollouts | best by label-free score + last | zero-shot must not depend on target labels |
 | PPO-S heads | 64×64 | 256-256-128 | fair architecture |
 | teacher contrastive | 400 updates, 51k random steps | 2,000 updates on 20k steps | less sim time, more updates |

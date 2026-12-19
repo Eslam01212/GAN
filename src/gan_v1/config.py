@@ -75,7 +75,7 @@ ALIGN_HINDSIGHT = True
 PROPOSED_MODE = "cgan_kl_mt"
 STUDENT_MODES = ("cgan_kl_mt", "cgan_kl", "kl_mt", "gan_kl", "gan", "kl")   # gan_kl = first gan_v1 run
 FREEZE_FUSE = True                                     # keep the teacher fusion layer (anchors z)
-S_EPOCHS = 60
+S_EPOCHS = 100                                         # was 60: 9 of 20 students in the first rerun picked epoch >= 58, score still falling
 S_BATCH = 256
 S_LR = 1e-4
 D_LR = 2e-4                                            # discriminator a bit faster (TTUR)
